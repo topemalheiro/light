@@ -1,0 +1,10 @@
+#N canvas 0 50 329 231 12;
+#X text 20 14 c.var T name: declares a variable (C: int x = 5);
+#X obj 20 60 inlet;
+#X text 70 60 a number: its first value. a bang: none;
+#X obj 20 100 route bang;
+#X obj 72 140 tabwrite \$2;
+#X obj 20 180 table \$2 1;
+#X text 101 180 the storage: a table of one number;
+#X connect 1 0 3 0;
+#X connect 3 1 4 0;

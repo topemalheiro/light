@@ -1,0 +1,15 @@
+#N canvas 0 50 307 271 12;
+#X text 20 14 c.assert: a test check (C: assert_int(x \, == \, 5));
+#X obj 20 60 inlet;
+#X text 70 60 a number;
+#X obj 20 100 != 0;
+#X obj 20 140 sel 1 0;
+#X text 86 140 1: not 0 \, 0: zero;
+#X obj 20 180 outlet;
+#X obj 94 180 outlet;
+#X text 20 220 passed;
+#X text 94 220 failed;
+#X connect 1 0 3 0;
+#X connect 3 0 4 0;
+#X connect 4 0 6 0;
+#X connect 4 1 7 0;

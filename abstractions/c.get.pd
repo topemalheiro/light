@@ -1,0 +1,12 @@
+#N canvas 0 50 264 231 12;
+#X text 20 14 c.get name: reads a variable (C: x);
+#X obj 20 60 inlet;
+#X text 70 60 bang;
+#X msg 22 100 0;
+#X obj 20 140 tabread \$1;
+#X text 107 140 index 0 of the storage;
+#X obj 20 180 outlet;
+#X text 78 180 the value;
+#X connect 1 0 3 0;
+#X connect 3 0 4 0;
+#X connect 4 0 6 0;

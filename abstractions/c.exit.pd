@@ -1,0 +1,7 @@
+#N canvas 0 50 326 151 12;
+#X text 20 14 c.exit: the value main returns \, printed as 'exit: N';
+#X obj 20 60 inlet;
+#X text 70 60 what main returns;
+#X obj 20 100 print exit;
+#X text 96 100 prints exit: N;
+#X connect 1 0 3 0;

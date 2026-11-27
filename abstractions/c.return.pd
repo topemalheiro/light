@@ -1,0 +1,7 @@
+#N canvas 0 50 362 151 12;
+#X text 20 14 c.return T: the value a function gives back (C: return x);
+#X obj 20 60 inlet;
+#X text 70 60 the value;
+#X obj 20 100 outlet;
+#X text 78 100 passed on unchanged: T is only a label;
+#X connect 1 0 3 0;

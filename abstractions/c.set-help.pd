@@ -1,0 +1,18 @@
+#N canvas 0 50 439 515 12;
+#X text 20 14 [c.set] (Light: C as Pd boxes);
+#X text 20 60 writes a C variable: x = 7;
+#X text 20 92 a number in becomes the new value;
+#X obj 20 144 loadbang;
+#X msg 22 184 5;
+#X obj 20 224 c.var int \$0-x;
+#X msg 20 284 7;
+#X obj 18 324 c.set \$0-x;
+#X text 200 324 C: x = 7 (click [7( then [bang( below);
+#X msg 20 384 bang;
+#X obj 20 424 c.get \$0-x;
+#X obj 20 464 print x;
+#X connect 3 0 4 0;
+#X connect 4 0 5 0;
+#X connect 6 0 7 0;
+#X connect 9 0 10 0;
+#X connect 10 0 11 0;

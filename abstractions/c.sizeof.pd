@@ -1,0 +1,10 @@
+#N canvas 0 50 338 191 12;
+#X text 20 14 c.sizeof T N: the size of type T \, N bytes (C: sizeof);
+#X obj 20 60 inlet;
+#X text 70 60 bang;
+#X obj 20 100 f \$2;
+#X text 69 100 N: the size Light got from the compiler;
+#X obj 20 140 outlet;
+#X text 78 140 N;
+#X connect 1 0 3 0;
+#X connect 3 0 5 0;

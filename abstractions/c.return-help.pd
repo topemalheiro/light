@@ -1,0 +1,10 @@
+#N canvas 0 50 477 275 12;
+#X text 20 14 [c.return] (Light: C as Pd boxes);
+#X text 20 60 a function's return value;
+#X text 20 92 passed on to the [outlet]; T is the return type;
+#X msg 20 144 12;
+#X obj 20 184 c.return int;
+#X obj 20 224 print returned;
+#X text 160 184 C: return 12 (inside a function \, it feeds the [outlet]);
+#X connect 3 0 4 0;
+#X connect 4 0 5 0;

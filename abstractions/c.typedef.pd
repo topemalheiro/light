@@ -1,0 +1,3 @@
+#N canvas 0 50 359 111 12;
+#X text 20 14 c.typedef name: marks a typedef (C: typedef ... name);
+#X text 20 60 a marker only: no inlets \, no outlets \, nothing runs;

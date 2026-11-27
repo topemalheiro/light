@@ -1,0 +1,6 @@
+#N canvas 0 50 270 151 12;
+#X text 20 14 c.set name: writes a variable (C: x = 5);
+#X obj 20 60 inlet;
+#X text 70 60 the new value;
+#X obj 20 100 tabwrite \$1;
+#X connect 1 0 3 0;

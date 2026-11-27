@@ -1,0 +1,17 @@
+#N canvas 0 50 396 471 12;
+#X text 20 14 [c.var] (Light: C as Pd boxes);
+#X text 20 60 declares a C variable: int x = 5;
+#X text 20 92 \$1 is the type (a label) \, \$2 the name \, e.g. \$0-x;
+#X text 20 124 a number in sets the first value; a bang declares it with none;
+#X obj 20 200 loadbang;
+#X msg 22 240 5;
+#X obj 20 280 c.var int \$0-x;
+#X text 200 280 C: int x = 5;
+#X msg 20 340 bang;
+#X obj 20 380 c.get \$0-x;
+#X obj 20 420 print x;
+#X text 200 380 click: prints x: 5;
+#X connect 4 0 5 0;
+#X connect 5 0 6 0;
+#X connect 8 0 9 0;
+#X connect 9 0 10 0;

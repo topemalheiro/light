@@ -1,0 +1,12 @@
+#N canvas 0 50 358 355 12;
+#X text 20 14 [c.printf] (Light: C as Pd boxes);
+#X text 20 60 C's printf: prints one line;
+#X text 20 92 Light writes the format as a message: %d becomes \$1;
+#X msg 20 144 hello world;
+#X msg 150 144 42;
+#X msg 150 184 x is \$1;
+#X obj 20 264 c.printf;
+#X text 20 304 C: printf("hello world\\n") and printf("x is %d\\n" \, 42);
+#X connect 4 0 5 0;
+#X connect 3 0 6 0;
+#X connect 5 0 6 0;

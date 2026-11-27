@@ -1,0 +1,16 @@
+#N canvas 0 50 336 355 12;
+#X text 20 14 [c.if] (Light: C as Pd boxes);
+#X text 20 60 C's if: if (cond) { then } else { else };
+#X text 20 92 a number in: not 0 bangs the left outlet \, 0 the right;
+#X msg 20 144 1;
+#X msg 70 144 0;
+#X obj 20 184 c.if;
+#X msg 20 224 then;
+#X msg 31 264 else;
+#X obj 20 304 print c.if;
+#X connect 3 0 5 0;
+#X connect 4 0 5 0;
+#X connect 5 0 6 0;
+#X connect 5 1 7 0;
+#X connect 6 0 8 0;
+#X connect 7 0 8 0;

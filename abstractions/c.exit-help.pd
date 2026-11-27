@@ -1,0 +1,8 @@
+#N canvas 0 50 395 235 12;
+#X text 20 14 [c.exit] (Light: C as Pd boxes);
+#X text 20 60 main's return value;
+#X text 20 92 printed as 'exit: N' \, like the program's exit status;
+#X msg 20 144 0;
+#X obj 18 184 c.exit;
+#X text 120 184 C: return 0 at the end of main: prints exit: 0;
+#X connect 3 0 4 0;

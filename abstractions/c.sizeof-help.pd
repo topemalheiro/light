@@ -1,0 +1,10 @@
+#N canvas 0 50 591 275 12;
+#X text 20 14 [c.sizeof] (Light: C as Pd boxes);
+#X text 20 60 C's sizeof: the size of a type in bytes;
+#X text 20 92 N is worked out when Light translates the C;
+#X msg 20 144 bang;
+#X obj 20 184 c.sizeof int 4;
+#X obj 20 224 print sizeof;
+#X text 180 184 C: sizeof(int) \, 4 bytes in the 32-bit lessons: Light asks the compiler;
+#X connect 3 0 4 0;
+#X connect 4 0 5 0;

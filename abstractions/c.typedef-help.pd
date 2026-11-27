@@ -1,0 +1,4 @@
+#N canvas 0 50 299 143 12;
+#X text 20 14 [c.typedef] (Light: C as Pd boxes);
+#X text 20 60 marks a typedef: typedef struct ... name;
+#X text 20 92 used inside the struct.T.pd files Light writes;

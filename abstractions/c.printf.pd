@@ -1,0 +1,7 @@
+#N canvas 0 50 237 151 12;
+#X text 20 14 c.printf: prints one line (C: printf);
+#X obj 20 60 inlet;
+#X text 70 60 the line to print;
+#X obj 20 100 print stdout;
+#X text 112 100 prints stdout: ...;
+#X connect 1 0 3 0;

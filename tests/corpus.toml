@@ -1,0 +1,220 @@
+# Light's lesson corpus: every lesson folder of chapters 1 (C Basics) and 2 (Structs) of
+# boot.dev's "Memory Management in C", where the user keeps and solves them.
+#
+# Light only reads these folders, in place: no lesson code, test output or answer is
+# stored in this repo, and an unfinished lesson is expected not to build yet.
+#
+# Each [[lesson]]:
+#   dir    the folder, relative to 'course'
+#   mode   "main"  - a program (main.c) that prints; no munit
+#          "munit" - exercise code plus a munit test main.c (built against light/shim)
+#          "skip"  - no C code (a quiz or reading); 'reason' says why
+#   needs  the C features the lesson's code uses once finished, taken from its test, its
+#          starter and its topic (never from a solution); the names are the [features] keys
+#   note   (optional) something to know when translating or comparing it
+
+course = "<course folder>"
+chapters = ["1 C Basics", "2 Structs"]
+
+[features]
+printf = "printf with %d %c %f %s %zu conversions"
+variables = "local variables, declared with or without a starting value"
+assignment = "a variable or a struct field set again with ="
+increment = "++ and --"
+compound-assignment = "*= += and the like"
+arithmetic = "+ - * / %"
+comparison = "< > <= >= == !="
+logical = "&& || !"
+if = "if / else if / else"
+for = "for loops"
+while = "while loops"
+do-while = "do ... while loops"
+functions = "the lesson's own functions, with parameters and return values (void ones too)"
+floats = "float and double values, and ints turned into them"
+chars = "char values and character literals ('w')"
+strings = "string literals and char * values"
+string-concat = "string literals side by side, glued into one by the compiler"
+bool = "bool from <stdbool.h>"
+sizeof = "sizeof of a type"
+padding = "struct layout: field offsets and padding, measured with -m32"
+comments = "// and /* */ comments"
+headers = "more than one file: a header (.h) and/or exercise code in its own .c"
+pragma-once = "#pragma once in a header"
+main-no-return = "main ends without a return statement (exit code 0)"
+structs = "struct definitions, struct variables and field access (c.x)"
+initializers = "struct initializers: {1, 2, 3} or {.x = 1, .y = 2}"
+struct-values = "structs passed to and returned from functions by value (copies)"
+typedef = "typedef names for structs"
+assert_int = "munit int checks: assert_int(a, op, b, message)"
+assert_double_equal = "munit_assert_double_equal(a, b, message): equal to a millionth"
+assert_string_equal = "munit_assert_string_equal(a, b, message)"
+
+# ---- 1 C Basics
+
+[[lesson]]
+dir = "1 C Basics/1 Welcome to Memory Management"
+mode = "main"
+needs = ["printf"]
+
+[[lesson]]
+dir = "1 C Basics/2 C Program Structure"
+mode = "main"
+needs = ["printf", "main-no-return"]
+note = "the program is prog.c; prog.s is gcc's assembly of it, to read, and isn't built"
+
+[[lesson]]
+dir = "1 C Basics/3 Interpreted Quiz"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) about interpreted Python code; no C code"
+
+[[lesson]]
+dir = "1 C Basics/4 C Is Compiled"
+mode = "main"
+needs = ["printf"]
+
+[[lesson]]
+dir = "1 C Basics/5 Comments"
+mode = "main"
+needs = ["printf", "comments"]
+
+[[lesson]]
+dir = "1 C Basics/6 Basic Types"
+mode = "main"
+needs = ["printf", "variables", "chars", "floats", "comments"]
+
+[[lesson]]
+dir = "1 C Basics/7 Strings"
+mode = "main"
+needs = ["printf", "variables", "strings", "comments"]
+
+[[lesson]]
+dir = "1 C Basics/8 Printing Variables"
+mode = "main"
+needs = ["printf", "variables", "chars", "floats", "strings", "string-concat", "comments"]
+
+[[lesson]]
+dir = "1 C Basics/9 Compilation Types"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on C's fixed variable types; no C code"
+
+[[lesson]]
+dir = "1 C Basics/10 Variables"
+mode = "main"
+needs = ["printf", "variables", "assignment"]
+
+[[lesson]]
+dir = "1 C Basics/11 Constants"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on const; no C code"
+
+[[lesson]]
+dir = "1 C Basics/12 Functions"
+mode = "main"
+needs = ["printf", "variables", "functions", "arithmetic", "comments"]
+
+[[lesson]]
+dir = "1 C Basics/13 Void"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on void; no C code"
+
+[[lesson]]
+dir = "1 C Basics/14 Unit Tests"
+mode = "munit"
+needs = ["functions", "variables", "arithmetic", "floats", "headers", "assert_double_equal"]
+
+[[lesson]]
+dir = "1 C Basics/15 Math Operators"
+mode = "munit"
+needs = ["functions", "variables", "arithmetic", "floats", "headers", "assert_double_equal"]
+
+[[lesson]]
+dir = "1 C Basics/16 If Statements"
+mode = "munit"
+needs = ["functions", "variables", "if", "comparison", "strings", "headers", "assert_string_equal"]
+
+[[lesson]]
+dir = "1 C Basics/17 Logical Operators"
+mode = "munit"
+needs = ["functions", "variables", "logical", "comparison", "headers", "assert_int"]
+
+[[lesson]]
+dir = "1 C Basics/18 Ternary"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on the ternary operator; no C code"
+
+[[lesson]]
+dir = "1 C Basics/19 Type Sizes"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on the sizes of C's types; no C code"
+
+[[lesson]]
+dir = "1 C Basics/20 Sizeof"
+mode = "main"
+needs = ["printf", "sizeof", "bool", "comments", "main-no-return"]
+
+[[lesson]]
+dir = "1 C Basics/21 For Loop"
+mode = "main"
+needs = ["printf", "functions", "for", "comparison", "increment", "headers", "main-no-return"]
+
+[[lesson]]
+dir = "1 C Basics/22 While Loop"
+mode = "main"
+needs = ["printf", "functions", "variables", "while", "comparison", "increment", "headers",
+         "main-no-return"]
+
+[[lesson]]
+dir = "1 C Basics/23 Do While Loop"
+mode = "main"
+needs = ["printf", "functions", "do-while", "comparison", "increment", "headers",
+         "main-no-return"]
+
+[[lesson]]
+dir = "1 C Basics/24 Pragma Once and Header Guards"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on #pragma once and header guards; no C code"
+
+# ---- 2 Structs
+
+[[lesson]]
+dir = "2 Structs/1 Structs"
+mode = "munit"
+needs = ["structs", "variables", "assignment", "headers", "pragma-once", "assert_int"]
+
+[[lesson]]
+dir = "2 Structs/2 Initializers F"
+mode = "munit"
+needs = ["structs", "initializers", "functions", "struct-values", "headers", "pragma-once",
+         "comments", "assert_int"]
+
+[[lesson]]
+dir = "2 Structs/3 Scaling Coordinate X"
+mode = "munit"
+needs = ["structs", "initializers", "functions", "struct-values", "variables", "assignment",
+         "arithmetic", "headers", "pragma-once", "comments", "assert_int"]
+
+[[lesson]]
+dir = "2 Structs/4 Typedef"
+mode = "munit"
+needs = ["structs", "typedef", "initializers", "functions", "struct-values", "variables",
+         "compound-assignment", "headers", "pragma-once", "assert_int"]
+
+[[lesson]]
+dir = "2 Structs/5 Sizeof"
+mode = "skip"
+needs = []
+reason = "quiz (quiz.html) on sizeof and struct padding; no C code"
+
+[[lesson]]
+dir = "2 Structs/6 Struct Padding"
+mode = "munit"
+needs = ["structs", "typedef", "sizeof", "padding", "chars", "strings", "floats", "headers",
+         "pragma-once", "assert_int"]
+note = "the test's 24 is boot.dev's size in 32-bit WebAssembly, where double is 8-aligned inside structs; gcc and libclang with -m32 on x86 align it to 4, so a field order can measure differently here"
