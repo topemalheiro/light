@@ -71,13 +71,14 @@ def text_atoms(text: str) -> list[str]:
 def canonical(atoms: list[str]) -> str:
     """A record as modern Pd writes it (binbuf_write, m_binbuf.c:942-972): atoms joined by
     single spaces, a bare ',' glued to the atom before it, and a final ';'."""
-    out = ''
+    # (never strip spaces from the text: an atom may end in an escaped space, 'Error:\\ ')
+    tokens: list[str] = []
     for a in atoms:
-        if a == ',':
-            out = out.rstrip(' ') + ', '
+        if a == ',' and tokens:
+            tokens[-1] += ','
         else:
-            out += a + ' '
-    return out.rstrip(' ') + ';'
+            tokens.append(a)
+    return ' '.join(tokens) + ';'
 
 
 # ---- records

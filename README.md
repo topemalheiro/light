@@ -25,7 +25,7 @@ Light works out what kind of patch to write from the program itself:
 - **a `main()`**: a `[bang(` that runs it;
 - **only functions**: the functions side by side, each with a `[bang(` that calls it with example values. What it returns shows in a box under it.
 
-A function called from one place becomes a `[pd name]` subpatch there. One called from more places becomes its own `name.pd` abstraction.
+A function called from one place becomes a `[pd name]` subpatch there. One called from more places becomes its own `name.pd` abstraction (`fn.name.pd` when plugdata already has an object called `name`, like `swap` or `max`).
 
 With `--flat` there are no subpatches at all. Each function's body is laid out where it is called, and each test sits on the main canvas. Detective only shows canvases that are open, so this shows everything at once. Group parts yourself afterwards in plugdata: select them, then right-click → Encapsulate (Ctrl+Shift+E). `--flat` is short for `--set functions=inline --set tests=inline`.
 
@@ -73,17 +73,28 @@ Settings come from four places, and each overrides the one before: the defaults 
 
 ## Status
 
-**Works:**
+**Works** (36 lessons of the C and C++ courses translate and agree with the compiler in all three box styles):
 
-- C → Pd for C chapter 1 and 2 constructs: `int`/`float` variables, arithmetic, `if`/`else`, the three loops, functions, structs (definition, typedef, initializers, copies, passing and returning by value, `sizeof`), `printf` of numbers, and munit lesson tests.
+- **C:**
+  - `int`/`float`/`char` variables, arithmetic, `if`/`else`, `?:`, `switch`, enums, the three loops, and functions;
+  - structs: definition, typedef, initializers, copies, and passing and returning by value;
+  - strings, as Pd symbols: literals, `char *` variables, `%s`, `strlen`, `s[i]`, and string asserts;
+  - arrays of numbers, as tables, including array parameters;
+  - pointers to numbers (`&x`, `*p`);
+  - globals and `static` locals;
+  - `sizeof`, `printf` (widths and precisions too, and lines printed in pieces), and munit lesson tests;
+  - `&a == &b` between variables (munit's pointer asserts), worked out when Light translates.
+- **C++** (`.cpp`): the same, plus namespaces, overloading, `bool`, `static_cast`, `std::cout`, `std::format` and `std::string` literals.
+- **Three box styles** (`c.*`, `--vanilla`, `--else`), `--flat`, and `--main`: see `docs/options.md` and `docs/rules.md`.
 
 **Not yet:**
 
 - `pd2c` (Pd → C), `score` and `watch`;
-- strings in variables, pointers, arrays, `switch`, `break` and `continue`;
-- C++ and other languages.
+- pointers to structs, `NULL`, pointer arithmetic and comparisons, `malloc`, unions, arrays of structs or strings, `break` out of loops, and `continue`;
+- C++ classes, references and templates;
+- other languages.
 
-Unsupported C stops Light with a list of every problem and its file and line.
+Unsupported code stops Light with a list of every problem, each with its file and line.
 
 ## Layout of the patches
 

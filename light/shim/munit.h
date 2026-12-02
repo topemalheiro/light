@@ -18,10 +18,16 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 void light_assert(int ok, const char *what, const char *message);
 void light_assert_near(double a, double b, int precision, const char *what, const char *message);
 void light_assert_str(const char *a, const char *b, int want_equal, const char *what,
                       const char *message);
+#ifdef __cplusplus
+}
+#endif
 
 #define LIGHT_MSG(...) ("" __VA_ARGS__)
 
@@ -117,4 +123,7 @@ typedef struct {
 #define munit_null_test {NULL, NULL, NULL}
 #define munit_suite(prefix, tests) {(prefix), (tests)}
 
+#ifdef __cplusplus
+extern "C"
+#endif
 int munit_suite_main(MunitSuite *suite, void *user_data, int argc, char *argv[]);

@@ -169,7 +169,9 @@ class Typedefs(CTest):
 
     def test_typedefs_light_cannot_use_are_left_out(self):
         prog = self.parse('typedef int triple[3];\ntypedef int *intp;\ntypedef char *text;\n')
-        self.assertEqual(prog.typedefs, {'text': ir.Ptr(CHAR)})
+        # (an array of numbers is fine now; a pointer to int still isn't)
+        self.assertEqual(prog.typedefs, {'text': ir.Ptr(CHAR), 'triple': ir.Array(ir.Prim('int'), 3),
+                                         'intp': ir.Array(ir.Prim('int'), None)})
 
     def test_scalar_typedefs(self):
         body = self.body('''\
@@ -500,10 +502,11 @@ class Files(CTest):
 
     def test_problems_in_every_file(self):
         a = self.write('a.c', 'int counter = 0;\nint f(void) { return 1; }\n')
-        b = self.write('b.c', 'void g(void) {\n  int v[2];\n}\n')
+        b = self.write('b.c', 'struct S { int x; };\nvoid g(void) {\n  struct S *v;\n}\n')
         with self.assertRaises(ir.Unsupported) as cm:
             cfront.parse_files([a, b])
-        self.assertEqual(cm.exception.problems, [(a, 1, cfront.GLOBALS), (b, 2, cfront.ARRAYS)])
+        # (a.c's global is fine now)
+        self.assertEqual(cm.exception.problems, [(b, 3, cfront.POINTERS)])
 
     def test_clashes_between_files(self):
         a = self.write('a.c', 'struct S { int x; };\nint f(struct S s) { return s.x; }\n')
@@ -624,9 +627,9 @@ class Problems(CTest):
           return y;
         }
         ''')
-        self.assertEqual(problems, [('main.c', 2, cfront.POINTERS), ('main.c', 3, cfront.ARRAYS),
-                                    ('main.c', 4, cfront.ARROW),
-                                    ('main.c', 5, "switch isn't supported yet: use if / else if")])
+        # (the switch is fine now: it becomes an if / else chain)
+        # (int a[3] is fine now: arrays of numbers are tables)
+        self.assertEqual(problems, [('main.c', 2, cfront.POINTERS), ('main.c', 4, cfront.ARROW)])
 
     def test_more_problems(self):
         problems = self.problems('''\
@@ -644,13 +647,12 @@ class Problems(CTest):
         }
         ''')
         self.assertEqual([(line, msg) for _, line, msg in problems], [
-            (1, cfront.GLOBALS), (2, cfront.ENUMS), (3, cfront.UNIONS),
-            (5, cfront.POINTERS), (5, cfront.ADDRESS),
-            (6, "the ?: operator isn't supported yet: use if / else"),
+            (3, cfront.UNIONS),   # (line 1's global and line 2's enum are fine now)
+            # (line 5's int *p = &x and line 11's *p are fine now: a pointer names x's table)
+            # (line 6's ?: is fine now)
             (7, cfront.INC_IN_EXPR), (8, "break isn't supported yet"), (9, "continue isn't supported yet"),
             (10, 'define structs, enums and typedefs outside functions'),
-            (10, 'a struct without a name: give it one (struct Name {...}) or a typedef'),
-            (11, cfront.DEREF)])
+            (10, 'a struct without a name: give it one (struct Name {...}) or a typedef')])
 
     def test_functions_and_declarations_light_cannot_take(self):
         problems = self.problems('''\
@@ -667,7 +669,7 @@ class Problems(CTest):
         ''')
         self.assertEqual([(line, msg) for _, line, msg in problems], [
             (2, "functions that take '...' aren't supported"), (3, 'every parameter needs a name'),
-            (5, "static variables inside a function aren't supported yet"),
+            # (line 5's static local is fine now: a global only its function names)
             (6, "Light can't read this sizeof (is it written by a macro?)"),
             (7, 'this line works out a value and then drops it'),
             (8, "comparing pointers isn't supported yet (for strings, use strcmp)"),

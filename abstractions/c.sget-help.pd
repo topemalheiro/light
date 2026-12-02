@@ -1,0 +1,4 @@
+#N canvas 0 50 247 143 12;
+#X text 20 14 [c.sget] (Light: C as Pd boxes);
+#X text 20 60 reads a C string variable: s;
+#X text 20 92 bang in \, the string out as a symbol;

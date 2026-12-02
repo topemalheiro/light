@@ -25,6 +25,8 @@ DEFAULTS = {
                              # the body laid out where it is called, no box around it)
     'tests': 'subpatch',     # a lesson's tests: each in a [pd test] subpatch, or 'inline' on the main canvas
     'layout.iolet_px': 30,   # a box with several inlets or outlets is at least this wide per one
+    'driver': 'examples',    # files with only functions: 'examples' (a [bang( per function with example
+                             # values) or 'main' (run from the folder's main.c, its tests or main())
 }
 
 # settings that take one of a few words
@@ -32,6 +34,7 @@ CHOICES = {
     'functions': ('auto', 'subpatch', 'file', 'inline'),
     'tests': ('subpatch', 'inline'),
     'vocabulary': ('c', 'vanilla', 'else'),
+    'driver': ('examples', 'main'),
 }
 
 # light --flat: everything open on one canvas

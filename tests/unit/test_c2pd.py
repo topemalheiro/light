@@ -170,7 +170,9 @@ class Layout(unittest.TestCase):
                 for bx in cv.boxes:
                     self.assertEqual((bx.y - st['layout.origin_y']) % st['layout.row'], 0,
                                      '%s: box off the grid: %s' % (where, bx.text))
-                    self.assertNotIn(bx.name, ('s', 'r', 'send', 'receive'), where)
+                    # [s]/[r] only where the rules allow them: named storage ($0-... or light-...)
+                    if bx.kind == 'obj' and bx.name in ('s', 'r', 'send', 'receive'):
+                        self.assertTrue(len(bx.words) > 1 and bx.words[1].startswith(('$0-', 'light-')), where)
                 rects = [(rect(bx), bx) for bx in cv.boxes]
                 for i in range(len(rects)):
                     for j in range(i + 1, len(rects)):

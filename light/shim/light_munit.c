@@ -11,6 +11,7 @@
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "munit.h"
@@ -56,6 +57,25 @@ void light_assert_str(const char *a, const char *b, int want_equal, const char *
   light_report(ok, what, message);
 }
 
+/* Is name one of the comma-separated names in LIGHT_TESTS? (No LIGHT_TESTS: every test.)
+ * light --main sets it when the patch keeps only the tests that reach the chosen file. */
+static int light_wanted(const char *name) {
+  const char *list = getenv("LIGHT_TESTS");
+  if (list == NULL || name == NULL) {
+    return 1;
+  }
+  size_t n = strlen(name);
+  for (const char *p = list; *p != '\0';) {
+    const char *end = strchr(p, ',');
+    size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
+    if (len == n && strncmp(p, name, n) == 0) {
+      return 1;
+    }
+    p += len + (end != NULL ? 1 : 0);
+  }
+  return 0;
+}
+
 /* Runs every test in the order main() lists them, RUN and SUBMIT alike, until the
  * munit_null_test that ends the list. */
 int munit_suite_main(MunitSuite *suite, void *user_data, int argc, char *argv[]) {
@@ -66,6 +86,9 @@ int munit_suite_main(MunitSuite *suite, void *user_data, int argc, char *argv[])
     return 0;
   }
   for (MunitTest *test = suite->tests; test->fn != NULL; test++) {
+    if (!light_wanted(test->fn_name)) {
+      continue;
+    }
     printf("test: RUN %s\n", test->fn_name != NULL ? test->fn_name : "?");
     fflush(stdout);
     test->fn();

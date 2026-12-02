@@ -1,0 +1,4 @@
+#N canvas 0 50 394 143 12;
+#X text 20 14 [c.svar] (Light: C as Pd boxes);
+#X text 20 60 declares a C string variable: char *s = "hi";
+#X text 20 92 a symbol in sets the first value; a bang declares it with none;

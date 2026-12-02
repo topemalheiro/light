@@ -1,0 +1,4 @@
+#N canvas 0 50 254 143 12;
+#X text 20 14 [c.sset] (Light: C as Pd boxes);
+#X text 20 60 writes a C string variable: s = "hi";
+#X text 20 92 a symbol in becomes the new value;

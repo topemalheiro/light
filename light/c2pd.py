@@ -33,6 +33,9 @@ from .settings import DEFAULTS
 
 REPO = Path(__file__).resolve().parent.parent
 ABSTRACTIONS = REPO / 'abstractions'
+# objects plugdata finds before a file of the same name (tools/make_pd_names.py writes the list)
+PD_NAMES = frozenset(n.strip() for n in (Path(__file__).parent / 'pd_names.txt').read_text().splitlines()
+                     if n.strip() and not n.startswith('#'))
 BOX_H = pdgeom.TEXT_H
 FONT_W = 7          # glist_fontwidth at font size 12: one ', f N' character
 SPINE = 't b b'     # the spine trigger, written [t b b, f 7]
@@ -139,6 +142,22 @@ class Announce(ir.Stmt):
         self.text = text
 
 
+class GlobalInit(ir.Stmt):
+    """Set a global when the program starts."""
+
+    def __init__(self, decl: ir.Decl):
+        super().__init__(src=decl.src)
+        self.decl = decl
+
+
+class Max(ir.Expr):
+    """max(a, b) inside [expr] (for the near-equality asserts' scale)."""
+
+    def __init__(self, left: ir.Expr, right: ir.Expr):
+        super().__init__(type=ir.Prim('double'))
+        self.left, self.right = left, right
+
+
 class Abs(ir.Expr):
     """C's fabs() inside [expr], for near-equality asserts: Pd's expr calls it abs(), which
     keeps the fraction (expr has no fabs())."""
@@ -162,20 +181,26 @@ def truth(e: ir.Expr) -> ir.Expr:
 
 
 def _names_in(e: ir.Expr, out: set) -> bool:
-    """Collect the variables e reads into out; False if e calls a function."""
-    if isinstance(e, ir.Call):
-        return False
+    """Collect the variables e reads into out. False for anything but plain variables,
+    fields, literals and arithmetic (a call, an array element, ?:, a pointer): those can
+    change behind the loop's back."""
+    if isinstance(e, ir.Lit):
+        return True
     if isinstance(e, ir.Var):
         out.add(e.name)
         return True
     if isinstance(e, ir.Member):
         return _names_in(e.base, out)
-    ok = True
-    for k in ('left', 'right', 'arg'):
-        sub = getattr(e, k, None)
-        if isinstance(sub, ir.Expr):
-            ok = _names_in(sub, out) and ok
-    return ok
+    if isinstance(e, (ir.Unary, ir.Cast)):
+        return _names_in(e.arg, out)
+    if isinstance(e, ir.Binary):
+        return _names_in(e.left, out) & _names_in(e.right, out)
+    return False
+
+
+def _calls_in(stmts) -> bool:
+    from .passes import _walk_exprs
+    return any(isinstance(e, ir.Call) and e.func != 'strlen' for e in _walk_exprs(stmts or []))
 
 
 def _written(stmts, out: set):
@@ -183,7 +208,7 @@ def _written(stmts, out: set):
     for s in stmts or []:
         if isinstance(s, ir.Assign):
             root = s.target
-            while isinstance(root, ir.Member):
+            while isinstance(root, (ir.Member, ir.Index)):
                 root = root.base
             if isinstance(root, ir.Var):
                 out.add(root.name)
@@ -199,7 +224,7 @@ def _written(stmts, out: set):
             _written(s.body, out)
 
 
-def counted_loop(s: ir.For):
+def counted_loop(s: ir.For, unsafe: set = frozenset()):
     """for (int i = a; i < b; i++) (or <=, ++i, i += 1) whose body never writes i or anything
     b reads, and whose b calls nothing: (i, a, count) for a counter idiom, else None. Then b
     is the same every round, so counting b - a rounds up front is what C does too."""
@@ -219,7 +244,9 @@ def counted_loop(s: ir.For):
         return None
     written = set()
     _written(s.body, written)
-    if i in written or reads & written:
+    # a call may change a global or an array; a variable whose address is taken (or a global)
+    # may change through a pointer: then the bound isn't fixed, so not a counted loop
+    if i in written or reads & written or _calls_in(s.body) or ({i} | reads) & unsafe:
         return None
     I = ir.Prim('int')
     a, b = init.init, cond.right
@@ -229,13 +256,20 @@ def counted_loop(s: ir.For):
     return i, a, n
 
 
+def by_name(t: ir.CType) -> bool:
+    """Kept as a symbol by name: a string, or an array parameter (its caller's table's name)."""
+    return ir.is_str(t) or (ir.is_array(t) and ir.resolve(t).n is None)
+
+
 def literal_atoms(text: str) -> list[str]:
     """Message-box atoms that print text as it is: ',' and ';' become plain characters
     (written '\\\\\\,' in the file, which Pd 0.51+ reads as a literal comma) instead of
-    message separators; '$1'-style dollars stay dollar arguments."""
+    message separators; '$1'-style dollars stay dollar arguments. A backslash is doubled
+    before Pd's own escaping: a message box unescapes once more when it sends, so a single
+    one would be lost ('\\0' printed as '0')."""
     atoms = []
     for word in text.split():
-        w = word.replace(',', '\x00C').replace(';', '\x00S')
+        w = word.replace('\\', '\\\\').replace(',', '\x00C').replace(';', '\x00S')
         w = pdfile.escape(w).replace('\x00C', '\\\\\\,').replace('\x00S', '\\\\\\;')
         atoms.append(w)
     return atoms
@@ -295,7 +329,7 @@ def leaf_key(e: ir.Expr):
 
 
 def is_leaf(e: ir.Expr) -> bool:
-    return isinstance(e, (ir.Var, ir.Member, ir.Call, ir.SizeOf))
+    return isinstance(e, (ir.Var, ir.Member, ir.Call, ir.SizeOf, ir.Cond, ir.Index, ir.AddrOf, ir.Format))
 
 
 def collect_leaves(e: ir.Expr, out: list):
@@ -305,7 +339,7 @@ def collect_leaves(e: ir.Expr, out: list):
         out.append(e)
     elif isinstance(e, (ir.Unary, ir.Cast, Abs)):
         collect_leaves(e.arg, out)
-    elif isinstance(e, ir.Binary):
+    elif isinstance(e, (ir.Binary, Max)):
         collect_leaves(e.left, out)
         collect_leaves(e.right, out)
     else:
@@ -326,9 +360,12 @@ def expr_text(e: ir.Expr, dollar) -> tuple[str, int]:
         return dollar(e), 100
     if isinstance(e, Abs):
         return 'abs(%s)' % expr_text(e.arg, dollar)[0], 100
+    if isinstance(e, Max):
+        return 'max(%s, %s)' % (expr_text(e.left, dollar)[0], expr_text(e.right, dollar)[0]), 100
     if isinstance(e, ir.Unary):
         t, p = expr_text(e.arg, dollar)
-        return e.op + (t if p >= 15 else '(%s)' % t), 15
+        # [expr] can't read two operators in a row (!!x, - -x): the inner one goes in parentheses
+        return e.op + (t if p >= 15 and t[:1] not in '!-+~' else '(%s)' % t), 15
     if isinstance(e, ir.Binary):
         p = PREC[e.op]
         lt, lp = expr_text(e.left, dollar)
@@ -349,7 +386,8 @@ def expr_text(e: ir.Expr, dollar) -> tuple[str, int]:
 
 
 def _where(s) -> tuple[str, int]:
-    return (s.src.file, s.src.line) if s is not None and s.src is not None else ('?', 0)
+    src = getattr(s, 'src', None)
+    return (src.file, src.line) if src is not None else ('?', 0)
 
 
 # ---- the emitter: one canvas
@@ -365,6 +403,7 @@ class Emitter:
         self.taken: set[str] = set()
         self.settings = gen.settings
         self.voc = gen.settings['vocabulary']   # 'c', 'vanilla' or 'else'
+        self.tabled: set[str] = set(gen.tabled_globals)   # storage names that must be tables: &x is taken
 
     # -- boxes
 
@@ -494,6 +533,9 @@ class Emitter:
             name, k = '%s~%d' % (base, k), k + 1
         self.taken.add(name)
         self.names[cname] = name
+        fn = self.gen.current_fn
+        if fn is not None and (fn.name, cname) in self.gen.addressed:
+            self.tabled.add('$0-' + name)
         return name
 
     def ref(self, e: ir.Expr) -> str:
@@ -503,6 +545,9 @@ class Emitter:
             root = root.base
         if not isinstance(root, ir.Var):
             raise ir.Unsupported([('?', 0, 'a field of something that is not a variable')])
+        if root.name not in self.names and root.name in self.gen.global_names:
+            # a global: no $0, so every canvas and abstraction of the program shares it
+            return 'light-' + root.name + member_path(e)[len(root.name):]
         if root.name not in self.names:
             raise ir.Unsupported([('?', 0, "'%s' is used before it is declared" % root.name)])
         return '$0-' + self.names[root.name] + member_path(e)[len(root.name):]
@@ -541,12 +586,112 @@ class Emitter:
         f.normalise()
         return f
 
+    def sym_read(self, name: str) -> Frag:
+        """Plain Pd's string read: [r name] keeps a [symbol] up to date; a bang reads it."""
+        sym = self.box('obj', 'symbol', 2, 1)
+        r = self.box('obj', 'r ' + name, 0, 1)
+        f = Frag()
+        f.add(sym, 0, 1)
+        f.add(r, self.in_off(sym, 1) - self.out_off(r, 0), 0)
+        f.cord(r, 0, sym, 1)
+        f.entry, f.out = (sym, 0), (sym, 0)
+        f.normalise()
+        return f
+
+    # -- arrays: a table each ([table $0-a N]); a parameter holds the caller's table's name
+
+    def array_decl(self, s: ir.Decl, fixed_name: str | None = None) -> Frag:
+        """int a[5] = {1, 2}: [table $0-a 5], filled by a message through [s $0-a] (an object
+        box, so $0 is this patch's; in a message box Pd makes $0 a 0): 'const 0' for the
+        elements the initializer leaves out, then '0 1 2' (start at index 0)."""
+        t = ir.resolve(s.type)
+        if t.n is None:
+            raise ir.Unsupported([_where(s) + ("an array needs a size or an initializer",)])
+        name = fixed_name or '$0-' + self.declare(s.name)
+        table = self.box('obj', 'table %s %d' % (name, t.n), 0, 0)
+        msgs = []
+        if s.init is not None:
+            if isinstance(s.init, ir.Lit) and isinstance(s.init.value, str):   # char a[8] = "abc"
+                vals = [ord(ch) for ch in s.init.value] + [0]
+            elif not isinstance(s.init, ir.ArrayInit):
+                raise ir.Unsupported([_where(s) + ("this array initializer isn't supported yet",)])
+            else:
+                vals = [literal_value(v) for v in s.init.values]
+            if any(v is None for v in vals):
+                raise ir.Unsupported([_where(s) + ("array initializers have to be numbers written in the code, so far",)])
+            if len(vals) < t.n or not any(vals):
+                msgs.append('const 0')
+            if any(vals):
+                msgs.append('0 ' + ' '.join(num(v) for v in vals))
+        f = Frag()
+        if not msgs:   # nothing to run: the table just exists (C leaves it as it is)
+            f.add(table, 0, 0)
+            return f
+        m = self.box('msg', ', '.join(msgs), 1, 1)
+        snd = self.box('obj', 's ' + name, 1, 0)
+        f.add(m, 0, 0)
+        f.add(snd, self.out_off(m, 0) - self.in_off(snd, 0), 1)
+        f.cord(m, 0, snd, 0)
+        f.add(table, max(self.geo[m].w, self.geo[snd].w) + self.settings['layout.gap'], 0)
+        f.entry = (m, 0)
+        return f
+
+    def array_name(self, e: ir.Var) -> Frag:
+        """A bang in, the array's table name out (a symbol), to hand to a function."""
+        t = ir.resolve(e.type)
+        if t.n is None:   # a parameter: the name it was given
+            return self.load_frag(e.type, self.ref(e))
+        return self.single('obj', 'symbol ' + self.ref(e), 2, 1)
+
+    def array_read(self, e: ir.Index) -> Frag:
+        """a[i]: the index into [tabread $0-a]; for a parameter, [set $1( with the caller's
+        table's name first, then the index."""
+        if ir.is_str(e.base.type):
+            # s[i]: the string's characters as numbers, with C's '\\0' after them, kept in
+            # [list store]; [get i 1( takes one out
+            st = self.box('obj', 'list store', 2, 2)
+            chars = self.under(self.under(self.value(e.base), 'obj', 'list fromsymbol', 1, 1),
+                               'obj', 'list append 0', 2, 1)
+            get = self.under(self.value(self.gen.fit_type(e.index, ir.Prim('int'))), 'msg', 'get $1 1', 1, 1)
+            return self.fan(st, [get, chars])
+        t = ir.resolve(e.base.type)
+        idx = self.value(self.gen.fit_type(e.index, ir.Prim('int')))
+        if t.n is not None:
+            return self.under(idx, 'obj', 'tabread ' + self.ref(e.base), 1, 1)
+        rd = self.box('obj', 'tabread', 1, 1)
+        name = self.then(self.load_frag(e.base.type, self.ref(e.base)), self.single('msg', 'set $1', 1, 1))
+        return self.fan(rd, [idx, name], inlets=[0, 0])
+
+    def array_write(self, target: ir.Index, value: Frag) -> Frag:
+        """a[i] = v: [tabwrite $0-a] (the value left, the index right); for a parameter,
+        [set $1( with the caller's table's name first."""
+        if ir.is_str(target.base.type):
+            raise ir.Unsupported([('?', 0, "changing a character of a string isn't supported yet "
+                                            "(a string is a Pd symbol, which can't change)")])
+        t = ir.resolve(target.base.type)
+        idx = self.value(self.gen.fit_type(target.index, ir.Prim('int')))
+        if t.n is not None:
+            return self.fan(self.box('obj', 'tabwrite ' + self.ref(target.base), 2, 0), [value, idx])
+        tw = self.box('obj', 'tabwrite', 2, 0)
+        name = self.then(self.load_frag(target.base.type, self.ref(target.base)), self.single('msg', 'set $1', 1, 1))
+        # fired right to left: the index (cold inlet), then [set $1( and last the value, both into
+        # the left inlet; with the index rightmost no cord crosses another
+        return self.fan(tw, [value, name, idx], inlets=[0, 0, 1])
+
     def fields(self, t: ir.CType, name: str) -> list[str]:
         return ['%s.%s' % (name, fd.name) for fd in self.gen.struct_def(t).fields]
 
     def decl_frag(self, t: ir.CType, name: str) -> Frag | None:
         """The declaration of name ('$0-...'); its entry takes the first value, or a bang for
         none. None: nothing to show (a [v] or an [else/var] needs no declaring)."""
+        if name in self.tabled:   # &x is taken: a one-cell table, whatever the style
+            if self.voc == 'vanilla':
+                f = Frag()
+                f.add(self.box('obj', 'table %s 1' % name, 0, 0), 0, 0)
+                return f   # (boxes only: the table; a first value goes through store_frag)
+            return self.single('obj', 'c.var %s %s' % (ir.pd_name(t), name), 1, 0)
+        if by_name(t):   # strings are symbols: [c.svar] (vanilla: an [s] needs no declaring)
+            return None if self.voc == 'vanilla' else self.single('obj', 'c.svar char* ' + name, 1, 0)
         if self.voc in ('vanilla', 'else'):
             return None
         if ir.is_struct(t):
@@ -555,7 +700,13 @@ class Emitter:
 
     def param_frag(self, t: ir.CType, name: str) -> Frag:
         """Where a parameter's value goes when the function is called."""
-        return self.decl_frag(t, name) or self.store_frag(t, name)
+        d = self.decl_frag(t, name)
+        if d is not None and d.entry is not None:
+            return d
+        s = self.store_frag(t, name)
+        if d is not None:   # plain Pd's table for &param: beside the store that fills it
+            s.place(d, s.right(self) + self.settings['layout.gap'], 0)
+        return s
 
     def else_var(self, t: ir.CType, name: str) -> Frag:
         """ELSE's [var a b c]: a list in sets the variables in order, a bang sends them out
@@ -565,6 +716,11 @@ class Emitter:
 
     def store_frag(self, t: ir.CType, name: str) -> Frag:
         """Entry: a value (a float, or a struct's list) to store in name."""
+        if name in self.tabled:
+            return self.single('obj', ('tabwrite ' if self.voc == 'vanilla' else 'c.set ') + name,
+                               2 if self.voc == 'vanilla' else 1, 0)
+        if by_name(t):   # a symbol, by name: Pd keeps symbols by name only through [s]/[r]
+            return self.single('obj', ('s ' if self.voc == 'vanilla' else 'c.sset ') + name, 1, 0)
         if self.voc == 'else':
             return self.else_var(t, name)
         if self.voc == 'vanilla':
@@ -578,6 +734,12 @@ class Emitter:
 
     def load_frag(self, t: ir.CType, name: str) -> Frag:
         """A bang in, name's value out (a struct: its fields as one list)."""
+        if name in self.tabled:
+            if self.voc == 'vanilla':
+                return self.under(self.single('msg', '0', 1, 1), 'obj', 'tabread ' + name, 1, 1)
+            return self.single('obj', 'c.get ' + name, 1, 1)
+        if by_name(t):
+            return self.sym_read(name) if self.voc == 'vanilla' else self.single('obj', 'c.sget ' + name, 1, 1)
         if self.voc == 'else':
             return self.else_var(t, name)
         if self.voc == 'vanilla':
@@ -592,10 +754,11 @@ class Emitter:
 
     # -- fans: [t b b ...] over columns over one join box
 
-    def fan(self, join: int, cols: list[Frag | None], kick: bool = False) -> Frag:
-        """cols[k] feeds join's inlet k (None: nothing). The trigger fires right to left, so
-        inlet 0 (the hot one) is fed last; kick sends a bare bang into inlet 0."""
+    def fan(self, join: int, cols: list[Frag | None], kick: bool = False, inlets=None) -> Frag:
+        """cols[k] feeds join's inlet k (or inlets[k]; None: nothing). The trigger fires right
+        to left, so inlet 0 (the hot one) is fed last; kick sends a bare bang into inlet 0."""
         gap = self.settings['layout.gap']
+        inl = (lambda k: k) if inlets is None else (lambda k: inlets[k])
         feeds = [(k, c) for k, c in enumerate(cols) if c is not None]
         if kick and cols and cols[0] is None:
             feeds = [(0, None)] + feeds
@@ -604,8 +767,8 @@ class Emitter:
             k, c = feeds[0]
             f.place(c, 0, 0)
             cb, co = c.out
-            f.add(join, c.x_of(cb) + self.out_off(cb, co) - self.in_off(join, k), c.rows())
-            f.cord(cb, co, join, k)
+            f.add(join, c.x_of(cb) + self.out_off(cb, co) - self.in_off(join, inl(k)), c.rows())
+            f.cord(cb, co, join, inl(k))
             f.entry = c.entry
             f.out = (join, 0) if self.geo[join].nout else None
             f.normalise()
@@ -628,14 +791,16 @@ class Emitter:
             return r
 
         o = outs()
-        jx = self.fit(join, [k for k, _ in feeds], o, True)
+        # the join never sticks out left of its columns (it would sit over the spine's cord):
+        # place it, spread the columns under its inlets, then fit only its width at that place
+        jx = max(0, self.fit(join, [inl(k) for k, _ in feeds], o, True))
         for i, (k, c) in enumerate(feeds):   # spread the columns under the join's inlets
-            want = jx + self.in_off(join, k)
+            want = jx + self.in_off(join, inl(k))
             if want > o[i]:
                 for j in range(i, len(xs)):
                     xs[j] += want - o[i]
                 o = outs()
-        jx = self.fit(join, [k for k, _ in feeds], o, True)
+        jx = self.fit(join, [inl(k) for k, _ in feeds], o, True, fixed_x=jx)
         entries = []
         for (k, c), cx in zip(feeds, xs):
             if c is None:
@@ -651,12 +816,16 @@ class Emitter:
                 f.place(c, cx, 1)
                 deepest = max(deepest, c.rows())
         f.add(join, jx, 1 + deepest)
+        fed = set()
         for t_out, ((k, c), cx) in enumerate(zip(feeds, xs)):
             if c is None:
                 f.cord(trig, t_out, join, 0)
             else:
                 f.cord(trig, t_out, *c.entry)
-                f.cord(*c.out, join, k)
+                # a second column into the same inlet comes down beside its own column and then
+                # across just above the join, clear of the first one
+                f.cord(*c.out, join, inl(k), ('elbow', 0, 1 + deepest) if inl(k) in fed else None)
+                fed.add(inl(k))
         f.entry = (trig, 0)
         f.out = (join, 0) if self.geo[join].nout else None
         f.normalise()
@@ -669,16 +838,37 @@ class Emitter:
         lit = literal_value(e)
         if lit is not None:
             return self.single('msg', num(lit), 1, 1)
-        if isinstance(e, ir.Lit):
-            raise ir.Unsupported([('?', 0, "strings as values aren't supported yet")])
+        if isinstance(e, ir.Lit):   # a string literal: a symbol message
+            text = e.value
+            if text == '':
+                return self.single('msg', 'symbol', 1, 1)
+            if any(ch in text for ch in '\n\t\r'):
+                raise ir.Unsupported([('?', 0, "a string holding a tab or a newline isn't supported yet "
+                                                "(a Pd symbol can't hold one)")])
+            if re.fullmatch(r'[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?', text):
+                # Pd would read "42" as the number 42: build the symbol from its characters
+                return self.under(self.single('msg', ' '.join(str(ord(ch)) for ch in text), 1, 1),
+                                  'obj', 'list tosymbol', 1, 1)
+            atom = pdfile.escape(text.replace('\\', '\\\\'))
+            return self.single('msg', 'symbol ' + atom, 1, 1, atoms=['symbol', atom])
         if isinstance(e, ir.Var) and ir.is_struct(e.type):
             return self.load_frag(e.type, self.ref(e))
+        if isinstance(e, ir.Var) and ir.is_array(e.type):   # passing an array: its table's name
+            return self.array_name(e)
+        if isinstance(e, ir.Index):
+            return self.array_read(e)
+        if isinstance(e, ir.AddrOf):   # &x: the name of x's table, for [tabread]/[tabwrite] to use
+            return self.single('obj', 'symbol ' + self.ref(e.arg), 2, 1)
         if isinstance(e, (ir.Var, ir.Member)):
             if ir.is_struct(e.type):
                 raise ir.Unsupported([('?', 0, "nested structs aren't supported yet")])
             return self.load_frag(e.type, self.ref(e))
         if isinstance(e, ir.Call):
             return self.call(e)
+        if isinstance(e, ir.Cond):
+            return self.cond_value(e)
+        if isinstance(e, ir.Format):
+            return self.printf(e, into=True)
         if isinstance(e, ir.SizeOf):
             if self.voc == 'vanilla':
                 return self.single('msg', str(e.value), 1, 1)
@@ -712,6 +902,33 @@ class Emitter:
             return f
         return self.fan(join, [self.value(c) for c in cols])
 
+    def cond_value(self, e: ir.Cond) -> Frag:
+        """c ? a : b: the test box ([c.if], or plain Pd's [sel 1 0]) runs one side only, as C
+        does; a hangs from its left outlet, b from its right, and both meet in one [t a]."""
+        gap = self.settings['layout.gap']
+        c = self.test_box(e.cond, 'c.if')
+        ib = c.out[0]
+        f = Frag()
+        f.place(c, 0, 0)
+        row = c.rows()
+        a = self.value(self.gen.fit_type(e.a, e.type))
+        b = self.value(self.gen.fit_type(e.b, e.type))
+        ax = self.hang(f, (ib, 0), a, row)
+        need = ax + a.right(self) + gap
+        eb, ei = b.entry
+        ix = f.x_of(ib)
+        self.widen_until(ib, lambda: ix + self.out_off(ib, 1) - (b.x_of(eb) + self.in_off(eb, ei)) + b.left() >= need)
+        self.hang(f, (ib, 1), b, row)
+        j = self.box('obj', 't a', 1, 1)
+        ob, oo = a.out
+        jrow = f.rows()
+        f.add(j, f.x_of(ob) + self.out_off(ob, oo) - self.in_off(j, 0), jrow)
+        f.cord(ob, oo, j, 0)
+        f.cord(*b.out, j, 0, ('elbow', 0, jrow))
+        f.entry, f.out = c.entry, (j, 0)
+        f.normalise()
+        return f
+
     def init_list(self, e: ir.InitList) -> Frag:
         sd = self.gen.struct_def(e.type)
         given = dict(e.items)
@@ -727,6 +944,10 @@ class Emitter:
         return self.fan(join, cols, kick=True)
 
     def call(self, e: ir.Call) -> Frag:
+        if e.func == 'strlen' and self.gen.prog.function('strlen') is None:
+            # strlen(s): the string's characters as a list of numbers, then how many
+            return self.under(self.under(self.value(e.args[0]), 'obj', 'list fromsymbol', 1, 1),
+                              'obj', 'list length', 1, 1)
         fn = self.gen.prog.function(e.func)
         if fn is None:
             raise ir.Unsupported([('?', 0, 'calls %s(), which these files do not define' % e.func)])
@@ -834,9 +1055,10 @@ class Emitter:
             j = self.box('obj', 't a', 1, 1)
             last = rets[-1] if rets else None
             x = f.x_of(last) + self.out_off(last, 0) - self.in_off(j, 0) if last is not None else 0
-            f.add(j, x, f.rows())
+            jrow = f.rows()
+            f.add(j, x, jrow)
             for r in rets:
-                f.cord(r, 0, j, 0)
+                f.cord(r, 0, j, 0, None if r == last else ('elbow', 0, jrow))
             f.out = (j, 0)
         f.normalise()
         return f
@@ -844,11 +1066,16 @@ class Emitter:
     # -- statements
 
     def stmt(self, s: ir.Stmt) -> Frag:
+        # a name declared inside a branch, a loop's body or a for's first part is gone after it
+        saved = dict(self.names) if isinstance(s, (ir.If, ir.While, ir.For)) else None
         try:
             return self._stmt(s)
         except ir.Unsupported as u:
             # give problems without a place the statement's place
             raise ir.Unsupported([(p[0], p[1], p[2]) if p[1] else (_where(s) + (p[2],)) for p in u.problems])
+        finally:
+            if saved is not None:
+                self.names = saved
 
     def _stmt(self, s: ir.Stmt) -> Frag:
         if isinstance(s, ir.Decl):
@@ -871,24 +1098,59 @@ class Emitter:
             return self.loop_for(s)
         if isinstance(s, ir.Return):
             return self.return_(s)
+        if isinstance(s, GlobalInit):
+            return self.global_decl(s.decl)
         if isinstance(s, Announce):
             top = self.single('msg', s.text, 1, 1, atoms=literal_atoms(s.text))
             return self.under(top, 'obj', 'print test', 1, 0)
         raise ir.Unsupported([_where(s) + ("can't translate %s yet" % type(s).__name__,)])
 
+    def global_decl(self, s: ir.Decl) -> Frag | None:
+        """A global (or static local), set when the program starts: like a declaration, under
+        its shared name light-<name>."""
+        name = 'light-' + s.name
+        if ir.is_array(s.type) and ir.resolve(s.type).n is not None:
+            return self.array_decl(s, name)
+        box = self.decl_frag(s.type, name)
+        if s.init is None:
+            return box
+        value = self.value(self.gen.fit_type(s.init, s.type))
+        if box is not None and box.entry is None:   # a table for &g: beside the store that fills it
+            f = self.then(value, self.store_frag(s.type, name))
+            f.place(box, f.right(self) + self.settings['layout.gap'], 0)
+            return f
+        return self.then(value, box or self.store_frag(s.type, name))
+
     def decl(self, s: ir.Decl) -> Frag | None:
         """None: the declaration makes no boxes (vanilla, without a first value)."""
-        if not (ir.is_struct(s.type) or ir.is_int(s.type) or ir.is_float(s.type)):
+        if ir.is_array(s.type) and ir.resolve(s.type).n is not None:
+            return self.array_decl(s)
+        # (a pointer, int *p, holds a table's name: kept by name, like a string)
+        if not (ir.is_struct(s.type) or ir.is_int(s.type) or ir.is_float(s.type) or by_name(s.type)):
             raise ir.Unsupported([_where(s) + ("variables of type %s aren't supported yet" % ir.c_name(s.type),)])
         name = '$0-' + self.declare(s.name)
         box = self.decl_frag(s.type, name)
         if s.init is None:
             return box
         value = self.value(self.gen.fit_type(s.init, s.type))
+        if box is not None and box.entry is None:   # plain Pd's table for &x: the table beside the store
+            f = self.then(value, self.store_frag(s.type, name))
+            f.place(box, f.right(self) + self.settings['layout.gap'], 0)
+            return f
         return self.then(value, box or self.store_frag(s.type, name))
 
     def assign(self, s: ir.Assign) -> Frag:
         t = s.target
+        if isinstance(t, ir.Index):
+            if s.op != '=' and _calls_in([ir.ExprStmt(t.index)]):
+                raise ir.Unsupported([_where(s) + ("a[f()] += ... would call f() twice here: "
+                                                   "store the index in a variable first",)])
+            bt = ir.Prim('double') if s.op not in ('=', '++', '--') and (
+                ir.is_float(t.type) or ir.is_float(s.value.type)) else t.type
+            value = s.value if s.op == '=' else (
+                ir.Binary(s.op[0], t, ir.Lit(1, type=ir.Prim('int')), type=t.type) if s.op in ('++', '--')
+                else ir.Binary(s.op[:-1], t, s.value, type=bt))
+            return self.array_write(t, self.value(self.gen.fit_type(value, t.type)))
         if ir.is_struct(t.type):
             if s.op != '=':
                 raise ir.Unsupported([_where(s) + ('only = works on a whole struct',)])
@@ -897,15 +1159,20 @@ class Emitter:
             value = s.value
         elif s.op in ('++', '--'):
             value = ir.Binary(s.op[0], t, ir.Lit(1, type=ir.Prim('int')), type=t.type)
-        else:
-            value = ir.Binary(s.op[:-1], t, s.value, type=t.type)
+        else:   # x += 0.6 works in floats, then int() stores it into an int, as C does
+            bt = ir.Prim('double') if ir.is_float(t.type) or ir.is_float(s.value.type) else t.type
+            value = ir.Binary(s.op[:-1], t, s.value, type=bt)
         return self.then(self.value(self.gen.fit_type(value, t.type)), self.store_frag(t.type, self.ref(t)))
 
-    def printf(self, s: ir.Printf) -> Frag:
+    def printf(self, s: ir.Printf | ir.Format, into: bool = False) -> Frag:
+        """printf(...) as boxes that print its line; into: a Format, the text as one symbol
+        (no [print]), with its spaces kept."""
         fmt = s.fmt[:-1] if s.fmt.endswith('\n') else s.fmt
         # parts: the message box's text ($1 $2 ... for the values); fparts: ELSE's [format] text
         # (C's own conversions for the values, so it formats them the way printf does)
         parts, fparts, args, cols, pos = [], [], list(s.args), [], 0
+        kinds = []   # per value: 'f' a number, 's' a string (symbol), 'c' a char to turn into one
+        specs = []   # per value: its conversion, without C's size modifiers (%5.2f, %-4s, %x)
         for m in re.finditer(r'%%|%[-+ #0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z|j|t|L)?([diufFeEgGxXcs])', fmt):
             parts.append(fmt[pos:m.start()])
             fparts.append(fmt[pos:m.start()])
@@ -917,57 +1184,100 @@ class Emitter:
             if not args:
                 raise ir.Unsupported([_where(s) + ('printf has fewer arguments than conversions',)])
             a = args.pop(0)
+            # C's size modifiers (%zu, %ld, ...) mean nothing to Pd's floats, and ELSE's
+            # [format] doesn't take all of them: keep flags, width, precision, conversion
+            spec = re.sub(r'(?:hh|h|ll|l|z|j|t|L)(?=[a-zA-Z]$)', '', m.group(0))
             if isinstance(a, ir.Lit) and isinstance(a.value, str):
-                parts.append(a.value)
-                fparts.append(a.value.replace('%', '%%'))
+                parts.append(spec % a.value)          # formatted now: "%5s" of "ab" is "   ab"
+                fparts.append((spec % a.value).replace('%', '%%'))
             elif m.group(1) == 'c' and literal_value(a) is not None:
-                parts.append(chr(int(literal_value(a))))
-                fparts.append(chr(int(literal_value(a))).replace('%', '%%'))
-            elif m.group(1) == 's' or (m.group(1) == 'c' and self.voc != 'else'):
-                raise ir.Unsupported([_where(s) + ("printing a string or char variable isn't supported yet",)])
+                parts.append(spec % int(literal_value(a)))
+                fparts.append((spec % int(literal_value(a))).replace('%', '%%'))
+            elif m.group(1) == 's' and not ir.is_str(a.type):
+                raise ir.Unsupported([_where(s) + ("%s of something that isn't a string isn't supported yet",)])
             else:
+                kinds.append('s' if m.group(1) == 's' else 'c' if m.group(1) == 'c' else 'f')
+                specs.append(spec)
                 cols.append(a)
                 parts.append('$%d' % len(cols))
-                # C's size modifiers (%zu, %ld, ...) mean nothing to Pd's floats, and ELSE's
-                # [format] doesn't take all of them: keep flags, width, precision, conversion
-                fparts.append(re.sub(r'(?:hh|h|ll|l|z|j|t|L)(?=[a-zA-Z]$)', '', m.group(0)))
+                fparts.append(spec)
         parts.append(fmt[pos:])
         fparts.append(fmt[pos:])
         text = ''.join(parts).strip()
-        if self.voc == 'else' and cols:
+
+        use_format = (not into and self.voc == 'else' and cols and
+                      not (self.gen.backslashes and any(k in 'sc' for k in kinds)))
+
+        # Pd prints a number its own way (3.14, never 3.140000), so a value whose conversion
+        # isn't a plain %d %i %u %g or %s goes through [makefilename] with that conversion,
+        # which formats it as printf does into a symbol; ELSE's [format] does it all itself
+        made = [not use_format and (k == 'c' or sp not in ('%d', '%i', '%u', '%g', '%s'))
+                for k, sp in zip(kinds, specs)]
+        kinds = [('s' if mk else k) for k, mk in zip(kinds, made)] if not use_format else kinds
+
+        def column(a, k):
+            v = self.value(a)
+            if not made[k]:
+                return v
+            return self.under(v, 'obj', 'makefilename ' + pdfile.escape(specs[k]), 1, 1,
+                              atoms=['makefilename', pdfile.escape(specs[k])])
+        if use_format:
             # ELSE's [format]: printf's formatting, one inlet per value; it sends a symbol,
             # which [list trim] turns into the plain line [print] shows
-            ftext = ''.join(fparts).strip()
+            ftext = ''.join(fparts).strip().replace('\\', '\\\\')   # [format] halves backslashes
             fb = self.box('obj', 'else/format ' + pdfile.escape(ftext), len(cols), 1,
                           atoms=['else/format', pdfile.escape(ftext)])
-            top = self.under(self.fan(fb, [self.value(c) for c in cols]), 'obj', 'list trim', 1, 1)
+            top = self.under(self.fan(fb, [column(c, k) for k, c in enumerate(cols)]), 'obj', 'list trim', 1, 1)
             return self.under(top, 'obj', 'c.printf', 1, 0)
-        msg = self.box('msg', text or 'bang', 1, 1, atoms=literal_atoms(text) or ['bang'])
+        if into:   # one symbol: its spaces escaped, its $1 $2 ... still the values
+            atom = pdfile.escape(''.join(parts).replace('\\', '\\\\'))
+            msg = self.box('msg', 'symbol ' + atom, 1, 1, atoms=['symbol', atom])
+        else:
+            msg = self.box('msg', text or 'bang', 1, 1, atoms=literal_atoms(text) or ['bang'])
         if not cols:
             top = Frag()
             top.add(msg, 0, 0)
             top.entry = top.out = (msg, 0)
         elif len(cols) == 1:
-            top = self.fan(msg, [self.value(cols[0])])
+            top = self.fan(msg, [column(cols[0], 0)])
         else:
-            pack = self.box('obj', 'pack ' + ' '.join('f' for _ in cols), len(cols), 1)
-            top = self.under_box(self.fan(pack, [self.value(c) for c in cols]), msg)
+            pack = self.box('obj', 'pack ' + ' '.join('f' if k == 'f' else 's' for k in kinds), len(cols), 1)
+            top = self.under_box(self.fan(pack, [column(c, k) for k, c in enumerate(cols)]), msg)
+        if into:
+            return top
         return self.under(top, 'obj', 'print stdout' if self.voc == 'vanilla' else 'c.printf', 1, 0)
 
     def check(self, s: ir.Assert) -> Frag:
         cond = s.cond
         if s.kind == 'near':
             p = s.precision if s.precision is not None else 6
-            diff = ir.Binary('-', s.cond.left, s.cond.right, type=ir.Prim('double'))
-            cond = ir.Binary('<=', Abs(diff), ir.Lit(10.0 ** -p, type=ir.Prim('double')), type=ir.Prim('int'))
-        elif s.kind in ('str', 'str_ne'):
-            raise ir.Unsupported([_where(s) + ("string asserts aren't supported yet",)])
+            # the native check's rule: |a - b| <= 10^-p times the larger of 1, |a| and |b|
+            D = ir.Prim('double')
+            a, b = s.cond.left, s.cond.right
+            diff = ir.Binary('-', a, b, type=D)
+            scale = Max(ir.Lit(1.0, type=D), Max(Abs(a), Abs(b)))
+            cond = ir.Binary('<=', Abs(diff), ir.Binary('*', ir.Lit(10.0 ** -p, type=D), scale, type=D),
+                             type=ir.Prim('int'))
         tail = ' (%s)' % s.message if s.message else ''
-        c = self.test_box(cond, 'c.assert')
+        if s.kind in ('str', 'str_ne'):
+            # two strings: [sel] gets the second in its right inlet, then the first: equal -> outlet 0
+            want = s.cond.right
+            word = want.value if isinstance(want, ir.Lit) and isinstance(want.value, str) else None
+            if word and not re.fullmatch(r'[-+.0-9eE]+', word):
+                # the usual case, a literal: it is [sel]'s own argument
+                c = self.under(self.value(s.cond.left), 'obj', 'sel ' + pdfile.escape(word), 2, 2)
+                self.cv.boxes[c.out[0]].args = ['sel', pdfile.escape(word)]
+            else:
+                sel = self.box('obj', 'sel light-nothing', 2, 2)
+                c = self.fan(sel, [self.value(s.cond.left), self.value(want)])
+        else:
+            c = self.test_box(cond, 'c.assert')
         ab = c.out[0]
         f = Frag()
         f.place(c, 0, 0)
         ok_text, bad_text = 'PASS ' + s.what + tail, 'FAIL ' + s.what + tail
+        if s.kind == 'str_ne':   # outlet 0 means equal, which fails a not-equal check
+            ok_text, bad_text = bad_text, ok_text
         ok = self.box('msg', ok_text, 1, 1, atoms=literal_atoms(ok_text))
         bad = self.box('msg', bad_text, 1, 1, atoms=literal_atoms(bad_text))
         row, ax = c.rows(), f.x_of(ab)
@@ -1134,10 +1444,11 @@ class Emitter:
         body = self.block(s.body)
         f.add(e, 0, 0)
         self.hang(f, (e, 0), ncol, 1)
-        right = max(x + self.geo[b].w for b, (x, _) in f.items.items() if b != e)
         u = 1 + ncol.rows()
         nb, no = ncol.out
         f.add(until, f.x_of(nb) + self.out_off(nb, no) - self.in_off(until, 0), u)
+        # (the start's cord comes down right of everything here: the count's column and [until])
+        right = max(x + self.geo[b].w for b, (x, _) in f.items.items() if b != e)
         f.cord(nb, no, until, 0)
         frow = max(u + 1, 1 + acol.rows())
         fx = f.x_of(until) + self.out_off(until, 0) - self.in_off(fb, 0)
@@ -1207,7 +1518,9 @@ class Emitter:
         return f
 
     def loop_for(self, s: ir.For) -> Frag:
-        cnt = counted_loop(s)
+        fn = self.gen.current_fn
+        unsafe = {n for f, n in self.gen.addressed if fn is not None and f == fn.name} | self.gen.global_names
+        cnt = counted_loop(s, unsafe)
         if cnt is not None and self.voc == 'vanilla':
             return self.counter_loop(s, *cnt)
         if cnt is not None and self.voc == 'else' and literal_value(cnt[1]) is not None \
@@ -1254,7 +1567,15 @@ class Emitter:
         return f
 
     def block(self, stmts: list[ir.Stmt]) -> Frag:
-        """The spine: one [t b b, f 7] per statement, the statement off its right outlet."""
+        """The spine: one [t b b, f 7] per statement, the statement off its right outlet.
+        A block is a C scope: names declared in it are gone after it (then vs else too)."""
+        saved = dict(self.names)
+        try:
+            return self._block(stmts)
+        finally:
+            self.names = saved
+
+    def _block(self, stmts: list[ir.Stmt]) -> Frag:
         f = Frag()
         gap = self.settings['layout.gap']
         row, prev = 0, None
@@ -1269,7 +1590,9 @@ class Emitter:
             if s is None:
                 break
             sf = self.stmt(s)
-            if sf is not None:   # None: a statement with nothing to show (its comment still says it)
+            if sf is not None and sf.entry is None:   # boxes only (an array's table): no cord
+                f.place(sf, self.out_off(t, 1) - 4, row + 1)
+            elif sf is not None:   # (None: a statement with nothing to show; its comment still says it)
                 self.hang(f, (t, 1), sf, row + 1)
             if self.settings['comments'] and s.src is not None and s.src.text:
                 text = comment_text(s.src.text)
@@ -1295,15 +1618,18 @@ class Emitter:
         for s, o, d, i, route in frag.cords:
             path = None
             if route is not None:
-                _, lane, top = route
+                kind, lane, top = route
                 sb, db = self.cv.boxes[s], self.cv.boxes[d]
                 gs, gd = self.geo[s], self.geo[d]
                 ocx = sb.x + iolet_x(gs.w, gs.nin, gs.nout, o, False)
                 ocy = sb.y + BOX_H
                 icx = db.x + iolet_x(gd.w, gd.nin, gd.nout, i, True)
                 lx, ty = ox + lane, oy + top * R - 10
-                pts = [(ocx, ocy), (ocx, ocy + 10), (lx, ocy + 10), (lx, ty), (icx, ty), (icx, db.y)]
-                path = pdgeom.cord_path_from_points(pts, (ocx, ocy))
+                if kind == 'elbow':   # down, across just above the target, down: no diagonal
+                    pts = [(ocx, ocy), (ocx, ty), (icx, ty), (icx, db.y)] if ocx != icx and ty > ocy else None
+                else:
+                    pts = [(ocx, ocy), (ocx, ocy + 10), (lx, ocy + 10), (lx, ty), (icx, ty), (icx, db.y)]
+                path = pdgeom.cord_path_from_points(pts, (ocx, ocy)) if pts else None
             self.cv.connect(s, o, d, i, path)
 
 
@@ -1320,6 +1646,17 @@ class Generator:
         self.structs_used: set[str] = set()
         self.current_fn: ir.Function | None = None
         self.copies: dict[str, int] = {}   # function -> subpatch copies made so far
+        from .passes import _walk_exprs
+        self.addressed = {(f.name, e.arg.name) for f in prog.functions for e in _walk_exprs(f.body)
+                          if isinstance(e, ir.AddrOf) and isinstance(e.arg, ir.Var)}
+        self.global_names = {g.name for g in prog.globals}
+        self.tabled_globals = {'light-' + n for _, n in self.addressed if n in self.global_names}
+        # ELSE's [format] halves every run of backslashes in what it prints, so a printf whose
+        # %s or %c could carry one (some string or char in the program has one) uses a message
+        lits = [e for f in prog.functions for e in _walk_exprs(f.body) if isinstance(e, ir.Lit)]
+        lits += [e for e in _walk_exprs(prog.globals) if isinstance(e, ir.Lit)]
+        self.backslashes = any((isinstance(e.value, str) and '\\' in e.value) or
+                               (e.value == 92 and getattr(e.type, 'name', '') == 'char') for e in lits)
         self.library = False               # True while writing a patch of functions to try
 
     def loop_arg(self) -> str:
@@ -1445,6 +1782,16 @@ class Generator:
 
     # -- functions
 
+    def file_name(self, fn: ir.Function) -> str:
+        """The name of fn's own abstraction, as its box and its file (without .pd). A box
+        finds an object before a file, so a name plugdata already has an object for ([swap],
+        [max], [f], ELSE's and cyclone's too) gets fn. in front: [fn.swap], fn.swap.pd. A C++
+        namespace's :: becomes a dot (Windows file names can't have ':')."""
+        name = fn.name.replace('::', '.')
+        if name in PD_NAMES or name.startswith(('c.', 'struct.', 'fn.')) or name == 'main':
+            name = 'fn.' + name
+        return name
+
     def function_box(self, em: Emitter, fn: ir.Function, nin: int, nout: int) -> int:
         """The box that calls fn. functions = 'auto' (the default): a function called from one
         place is a [pd name] subpatch there, one called from more places is [name] with its
@@ -1453,11 +1800,11 @@ class Generator:
         mode = self.settings['functions']
         calls = fn.call_sites + (1 if self.library else 0)   # a library patch calls each one once more
         if mode == 'file' or (mode == 'auto' and calls != 1):
-            fname = fn.name + '.pd'
+            fname = self.file_name(fn) + '.pd'
             if fname not in self.files:
                 self.files[fname] = None   # reserved while it is built
                 self.files[fname] = self.function_canvas(fn, pdfile.root_header(font=self.settings['layout.font']), '')
-            return em.box('obj', fn.name, nin, nout)
+            return em.box('obj', self.file_name(fn), nin, nout)
         k = self.copies.get(fn.name, 0) + 1
         self.copies[fn.name] = k
         inner = self.function_canvas(fn, pdfile.subpatch_header(fn.name), fn.name + (':' if k == 1 else '~%d:' % k))
@@ -1502,9 +1849,10 @@ class Generator:
             outl = em.box('obj', 'outlet', 1, 0)
             last = f.returns[-1] if f.returns else None
             x = f.x_of(last) + em.out_off(last, 0) - em.in_off(outl, 0) if last is not None else 0
-            f.add(outl, x, f.rows())
+            orow = f.rows()
+            f.add(outl, x, orow)
             for r in f.returns:
-                f.cord(r, 0, outl, 0)
+                f.cord(r, 0, outl, 0, None if r == last else ('elbow', 0, orow))
         if self.settings['comments']:
             sig = '%s %s(%s)' % (ir.c_name(fn.ret), fn.name,
                                  ', '.join('%s %s' % (ir.c_name(p.type), p.name) for p in fn.params) or 'void')
@@ -1520,21 +1868,24 @@ class Generator:
         """The header comment, the start [bang( and, with autorun, [loadbang] in front of it.
         Returns (start box, first free row)."""
         f.add(em.box('text', self.header, 0, 0), 0, 0)
+        # plugdata wraps a comment at 60 characters, about 16 px a line: rows of 40 px it needs
+        lines = -(-len(self.header) // 60)
+        h = max(1, -(-(lines * 16) // self.settings['layout.row']))
         start = em.box('msg', 'bang', 1, 1)
         if not autorun:
-            f.add(start, 0, 1)
-            return start, 2
+            f.add(start, 0, h)
+            return start, h + 1
         lb = em.box('obj', 'loadbang', 0, 1)
         t = em.box('obj', 't b b', 1, 2)
         done = em.box('obj', 'print light-done', 1, 0)
-        f.add(lb, 0, 1)
-        f.add(t, 0, 2)
-        f.add(done, 0, 3)
+        f.add(lb, 0, h)
+        f.add(t, 0, h + 1)
+        f.add(done, 0, h + 2)
         f.cord(lb, 0, t, 0)
         f.cord(t, 0, done, 0)
-        f.add(start, em.geo[t].w + 40, 2)
+        f.add(start, em.geo[t].w + 40, h + 1)
         f.cord(t, 1, start, 0)
-        return start, 4
+        return start, h + 3
 
     def main_patch(self, autorun: bool = False):
         main = self.prog.function('main')
@@ -1547,7 +1898,7 @@ class Generator:
         start, row = self._top(em, f, autorun)
         f.add(em.box('text', 'click to run main()', 0, 0), f.x_of(start) + em.geo[start].w + self.settings['layout.gap'],
               f.items[start][1])
-        em.hang(f, (start, 0), em.block(main.body), row)
+        em.hang(f, (start, 0), em.block([GlobalInit(g) for g in self.prog.globals] + list(main.body)), row)
         f.normalise()
         em.finish(f)
         self.files['main.pd'] = cv
@@ -1567,6 +1918,15 @@ class Generator:
               f.x_of(allb) + em.geo[allb].w + gap, f.items[allb][1])
         inline = self.settings['tests'] == 'inline'
         prev = None
+        if self.prog.globals:   # the globals, set once before the tests (one run of the program)
+            gt = em.box('obj', SPINE, 1, 2, chars=SPINE_CHARS)
+            f.add(gt, f.x_of(allb) + em.out_off(allb, 0) - em.in_off(gt, 0), row)
+            f.cord(allb, 0, gt, 0)
+            gb = em.block([GlobalInit(g) for g in self.prog.globals])
+            em.hang(f, (gt, 1), gb, row + 1)
+            f.add(em.box('text', 'the globals, set when the program starts', 0, 0),
+                  f.x_of(gt) + em.geo[gt].w + gap, row)
+            prev, row = gt, row + 2 + gb.rows()
         for k, fn in enumerate(tests, 1):
             t = em.box('obj', SPINE, 1, 2, chars=SPINE_CHARS)
             if prev is None:
@@ -1594,9 +1954,9 @@ class Generator:
                 spx = f.x_of(t) + em.out_off(t, 1) - em.in_off(sp, 0)
                 f.add(sp, spx, row + 1)
                 f.cord(t, 1, sp, 0)
-                f.add(one, spx + em.geo[sp].w + gap, row + 1)
+                f.add(one, spx + em.geo[sp].w + gap, row)   # a row up: its cord goes down into the box
                 f.cord(one, 0, sp, 0)
-                f.add(em.box('text', note, 0, 0), f.x_of(one) + em.geo[one].w + gap, row + 1)
+                f.add(em.box('text', note, 0, 0), f.x_of(one) + em.geo[one].w + gap, row)
                 row += 2
             prev = t
         f.normalise()
@@ -1610,6 +1970,8 @@ class _Library:
 
 
 def _example(t: ir.CType, k: int, gen: 'Generator') -> str:
+    if ir.is_str(t):
+        return 'symbol example'
     if ir.is_struct(t):
         sd = gen.struct_def(t)
         return ' '.join(str(i + 1) for i in range(len(sd.fields)))
@@ -1632,7 +1994,17 @@ def library_patch(gen: 'Generator'):
     fns = [fn for fn in gen.prog.functions if fn.test is None and fn.name != 'main']
     if not fns:
         raise ir.Unsupported([(gen.prog.files[0] if gen.prog.files else '?', 0, 'no functions to translate')])
-    x, row, band = 0, 1, 0   # band: the most rows a function has taken in this row of them
+    lines = -(-len(gen.header) // 60)   # the header's rows, as in Generator._top
+    x, row, band = 0, max(1, -(-(lines * 16) // gen.settings['layout.row'])), 0
+    if gen.prog.globals:
+        # no main() to start the program, so the globals are set when the patch opens
+        lb = em.box('obj', 'loadbang', 0, 1)
+        f.add(lb, 0, row)
+        f.add(em.box('text', 'the globals, set when the patch opens', 0, 0), em.geo[lb].w + gap, row)
+        gb = em.block([GlobalInit(g) for g in gen.prog.globals])
+        em.hang(f, (lb, 0), gb, row + 1)
+        row += 1 + gb.rows() + 1
+    # band: the most rows a function has taken in this row of them
     for fn in fns:
         gen.current_fn = None
         sig = '%s %s(%s)' % (ir.c_name(fn.ret), fn.name,

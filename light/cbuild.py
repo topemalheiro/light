@@ -151,12 +151,16 @@ def build(sources, include_dirs, out_dir, m32: bool = True, *, name: str = 'less
     exe = out / name
     try:
         objs, used = [], set()
+        cxx = any(s.suffix in ('.cpp', '.cc', '.cxx') for s in srcs)
         for src in srcs:
             obj = out / _object_name(src, used)
-            _call([cc, *CFLAGS, *common, '-c', str(src), '-o', str(obj)],
-                  'compiling ' + src.name, log, timeout)
+            if src.suffix in ('.cpp', '.cc', '.cxx'):   # lesson.sh: g++ -std=c++20 -pedantic-errors
+                cmd = ['g++', '-std=c++20', '-pedantic-errors', *common, '-c', str(src), '-o', str(obj)]
+            else:
+                cmd = [cc, *CFLAGS, *common, '-c', str(src), '-o', str(obj)]
+            _call(cmd, 'compiling ' + src.name, log, timeout)
             objs.append(str(obj))
-        _call([cc, *common, *objs, '-lm', '-o', str(exe)], 'linking ' + name, log, timeout)
+        _call(['g++' if cxx else cc, *common, *objs, '-lm', '-o', str(exe)], 'linking ' + name, log, timeout)
     finally:
         (out / 'build.log').write_text(''.join(log), encoding='utf-8')
     return exe

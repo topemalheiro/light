@@ -25,6 +25,7 @@ After writing the patch, Light checks its own work. It runs the patch in vanilla
 
 | Flag | What it does |
 |---|---|
+| `--main` | Only for files with only functions (no `main()`, no tests). Instead of example values, the patch runs from the folder's own `main.c`, as the C does: its munit tests, or its `main()`. Only the tests that reach the chosen file's functions are kept, so `light coord_new.c --main` gives `coord_new.pd` with just that file's tests. The check runs the same tests natively. Same as `--set driver=main`. |
 | `--flat` | Everything open on one canvas, with no subpatches. Each function's body is laid out where it is called, and each test sits on the main canvas. Same as `--set functions=inline --set tests=inline`. |
 | `--vanilla` | Box style: plain Pd boxes only, with no `c.*` boxes. Written to `light/vanilla/`. Same as `--set vocabulary=vanilla`. |
 | `--else` | Box style: ELSE objects where one fits, `c.*` boxes for the rest. Written to `light/else/`. Same as `--set vocabulary=else`. |
@@ -63,6 +64,7 @@ Settings come from these places, and later ones win:
 | Setting | Default | Values | What it changes |
 |---|---|---|---|
 | `vocabulary` | `c` | `c`, `vanilla`, `else` | The box style (above). |
+| `driver` | `examples` | `examples`, `main` | What runs a file with only functions: a `[bang(` per function with example values, or the folder's `main.c` (`--main`). |
 | `functions` | `auto` | `auto`, `subpatch`, `file`, `inline` | `auto`: a function called from one place becomes a `[pd name]` subpatch, and one called from more places becomes its own `name.pd` abstraction. `subpatch` and `file` always give one or the other. `inline` lays the body out where it's called. |
 | `tests` | `subpatch` | `subpatch`, `inline` | A lesson's tests: each in a `[pd test]` subpatch, or on the main canvas. |
 | `comments` | `true` | `true`, `false` | Puts each C line as a comment beside its boxes. |

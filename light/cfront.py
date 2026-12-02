@@ -68,8 +68,6 @@ BAD_STATEMENTS = {
 
 # expressions Light v0 can't translate
 BAD_EXPRESSIONS = {
-    'CONDITIONAL_OPERATOR': "the ?: operator isn't supported yet: use if / else",
-    'ARRAY_SUBSCRIPT_EXPR': ARRAYS,
     'STMT_EXPR': "({ ... }) statement expressions aren't supported",
     'GENERIC_SELECTION_EXPR': "_Generic isn't supported",
     'ADDR_LABEL_EXPR': "goto isn't supported",
@@ -95,8 +93,8 @@ def resource_dir() -> str | None:
     return d if out.returncode == 0 and d and os.path.isdir(d) else None
 
 
-def clang_args(include_dirs=(), m32=True) -> list[str]:
-    args = ['-x', 'c', '-std=gnu17']
+def clang_args(include_dirs=(), m32=True, cxx=False) -> list[str]:
+    args = ['-x', 'c++', '-std=c++20'] if cxx else ['-x', 'c', '-std=gnu17']
     if m32:
         args.append('-m32')
     rd = resource_dir()
@@ -109,7 +107,14 @@ def parse_files(files, include_dirs=(), m32=True) -> ir.Program:
     """C files -> one Program. Raises ir.Unsupported with every problem found."""
     if ci is None:
         raise RuntimeError("Light's C reader needs clang's Python bindings (import clang.cindex failed)")
-    return _Reader([str(f) for f in files], [str(d) for d in include_dirs], m32).run()
+    cxx = any(str(f).endswith(CXX_SUFFIXES) for f in files)
+    return _Reader([str(f) for f in files], [str(d) for d in include_dirs], m32, cxx).run()
+
+
+CXX_SUFFIXES = ('.cpp', '.cc', '.cxx')
+
+# library functions Light writes as Pd boxes itself (c2pd.builtin): C name -> Light's name
+BUILTINS = {'strlen': 'strlen', 'std::strlen': 'strlen'}
 
 
 def lesson_program(lesson_dir) -> ir.Program:
@@ -357,12 +362,15 @@ def _bad_value() -> ir.Expr:
 
 
 class _Reader:
-    def __init__(self, files: list[str], include_dirs: list[str], m32: bool):
+    def __init__(self, files: list[str], include_dirs: list[str], m32: bool, cxx: bool = False):
         self.files = files
         self.given = {}  # realpath -> the path as given
         for f in files:
             self.given.setdefault(_real(f), f)
-        self.args = clang_args(include_dirs, m32)
+        self.args = clang_args(include_dirs, m32, cxx)
+        self.constants: dict[str, int | float] = {}   # a global constant's USR -> its value
+        self.global_names: dict[str, str] = {}         # a global's (or static local's) USR -> its name
+        self.cxx = cxx
         self.x = _clang()
         self.prims, self.int_kinds, self.float_kinds, self.array_kinds, self.binops, self.assigns = _kinds()
         self.shim = _real(SHIM_DIR) + os.sep
@@ -441,19 +449,31 @@ class _Reader:
             if c.is_definition():
                 defined.append(c)
         elif k == CK.VAR_DECL:
-            # 'extern int x;' only declares (munit_case ends with one); anything else is a global
-            if c.is_definition() or c.storage_class != ci.StorageClass.EXTERN:
-                self.problem(c, GLOBALS)
+            # 'extern int x;' only declares (munit_case ends with one); a constant with a value
+            # known when compiling (const int X = 5; constexpr double PI = 3.14) is used as that
+            # value, like an enum's; any other global isn't supported
+            value = self.constant_value(c)
+            if value is not None:
+                self.constants[c.get_usr()] = value
+            elif c.is_definition() and c.storage_class != ci.StorageClass.EXTERN:
+                self.global_var(c, c.spelling)
+            # ('extern int x;' only declares one defined elsewhere)
         elif k == CK.UNION_DECL:
             if c.is_definition():
                 self.problem(c, UNIONS)
         elif k == CK.ENUM_DECL:
-            if c.is_definition():
-                self.problem(c, ENUMS)
+            pass  # an enum's constants are ints: each use becomes its value (var())
         elif k == CK.UNEXPOSED_DECL:  # e.g. a file-scope asm() or a lone ';'
             pass
+        elif k in (CK.NAMESPACE, CK.LINKAGE_SPEC):   # C++: namespace snek { ... }, extern "C" { ... }
+            for ch in c.get_children():
+                self.top_level(ch, defined)
+        elif k in (CK.USING_DIRECTIVE, CK.USING_DECLARATION, CK.NAMESPACE_ALIAS):
+            pass   # names resolve through clang; Light names functions by their full name
+        elif k in (CK.CLASS_DECL, CK.CLASS_TEMPLATE, CK.FUNCTION_TEMPLATE, CK.CXX_METHOD):
+            self.problem(c, "C++ classes and templates aren't supported yet")
         elif k == CK.STATIC_ASSERT:
-            self.problem(c, "_Static_assert isn't supported")
+            pass   # checked when the code compiles; nothing happens when it runs
         else:
             self.problem(c, "Light can't read this (%s)" % k.name.lower())
 
@@ -530,12 +550,21 @@ class _Reader:
                 self.type_problem(at, FUNCTION_POINTERS)
                 return ir.Ptr(ir.Prim('void'))
             to = self.type(pointee)
+            if ir.resolve(to) != ir.Prim('char') and self.is_number(pointee):
+                # int *p: the name of the table it points into (p[i], *p is p[0]); arithmetic on
+                # it and comparing it stay refused where they happen (binary(), cast())
+                return ir.Array(to, None)
             if ir.resolve(to) != ir.Prim('char'):
                 self.type_problem(at, POINTERS)
             return ir.Ptr(to)
-        if k in self.array_kinds:
-            self.type_problem(at, ARRAYS)
-            return ir.Ptr(self.type(t.element_type))
+        if k in self.array_kinds:   # int a[5]: a table of numbers
+            elem = t.element_type
+            if not self.is_number(elem) or k == TK.VARIABLEARRAY:
+                self.type_problem(at, ARRAYS + ' (only arrays of numbers with a fixed size, so far)')
+                return ir.Ptr(self.type(elem))
+            return ir.Array(self.type(elem), t.element_count if k == TK.CONSTANTARRAY else None)
+        if k == TK.RECORD and 'basic_string<char' in t.get_canonical().spelling:
+            return ir.Ptr(ir.Prim('char'))   # std::string: a string, a symbol in Pd
         if k == TK.RECORD:
             decl = t.get_declaration()
             if decl.kind == ci.CursorKind.UNION_DECL:
@@ -545,9 +574,8 @@ class _Reader:
                 self.type_problem(at, "a struct without a name: give it one (struct Name {...}) or a typedef")
                 tag = '?'
             return ir.StructT(tag)
-        if k == TK.ENUM:
-            self.type_problem(at, ENUMS)
-            return ir.Prim('int')
+        if k == TK.ENUM:  # an enum is its underlying integer type
+            return self.type(t.get_declaration().enum_type, at)
         if k in (TK.FUNCTIONPROTO, TK.FUNCTIONNOPROTO):
             self.type_problem(at, FUNCTION_POINTERS)
             return ir.Prim('void')
@@ -583,6 +611,9 @@ class _Reader:
 
     def is_float(self, t) -> bool:
         return t.get_canonical().kind in self.float_kinds
+
+    def is_number(self, t) -> bool:
+        return t.get_canonical().kind in self.int_kinds or t.get_canonical().kind in self.float_kinds
 
     def is_pointer(self, t) -> bool:
         return t.get_canonical().kind == ci.TypeKind.POINTER
@@ -659,11 +690,13 @@ class _Reader:
                 self.registered += [n for n in self.registration(c) if n not in self.registered]
                 continue
             shown, line, _ = self.where(c)
-            if name in self.functions:
-                if self.functions[name] != (shown, line):
+            # C++: snek::f and pd::f are different functions, and so are overloads f(int), f(double)
+            key = (self.qualified(c), c.type.get_canonical().spelling) if self.cxx else name
+            if key in self.functions:
+                if self.functions[key] != (shown, line):
                     self.problem(c, "two functions are named '%s'" % name)
                 continue
-            self.functions[name] = (shown, line)
+            self.functions[key] = (shown, line)
             self.prog.functions.append(self.function(c, tests[name]))
 
     def test_mode(self, c) -> str | None:
@@ -706,17 +739,106 @@ class _Reader:
         if c.type.kind == ci.TypeKind.FUNCTIONPROTO and c.type.is_function_variadic():
             self.problem(c, "functions that take '...' aren't supported")
         params = []
-        for p in c.get_arguments():
-            if not p.spelling:
-                self.problem(p, 'every parameter needs a name')
-            params.append(ir.Param(p.spelling, self.type(p.type, p)))
+        self.param_types = {}
+        for k, p in enumerate(c.get_arguments(), 1):
+            name = p.spelling
+            if not name:
+                if not self.cxx:
+                    self.problem(p, 'every parameter needs a name')
+                name = 'unnamed%d' % k   # C++ allows it; the body can't use it, so any name does
+            pt, canon = p.type, p.type.get_canonical()
+            if canon.kind in self.array_kinds and self.is_number(canon.element_type):
+                # int a[200] or int a[]: the caller's array, passed by its name
+                ptype = ir.Array(self.type(canon.element_type, p), None)
+            elif self.is_pointer(pt) and not self.is_char_pointer(pt) and self.is_number(canon.get_pointee()):
+                # int *a: used like an array here (a[i], *a is a[0]): the caller's array, by name
+                ptype = ir.Array(self.type(canon.get_pointee(), p), None)
+            else:
+                ptype = self.type(pt, p)
+            self.param_types[p.spelling] = ptype
+            params.append(ir.Param(name, ptype))
         body = []
         for ch in c.get_children():
             if ch.kind == CK.COMPOUND_STMT:
                 body = self.block(ch)
-        return ir.Function(c.spelling, ret, params, body, src=self.src(c), test=test)
+        fn = ir.Function(self.qualified(c), ret, params, body, src=self.src(c), test=test)
+        fn.sig = c.type.get_canonical().spelling   # C++ overloads share a name; this tells them apart
+        return fn
+
+    def initializer(self, d):
+        """A variable's initializer cursor, or None. An array's size expression (int a[N]) is
+        among its children too, so for an array only a {...} list counts."""
+        init = [ch for ch in d.get_children() if ch.kind.is_expression()]
+        if not init:
+            return None
+        if d.type.get_canonical().kind in self.array_kinds:
+            lists = [ch for ch in init if self.strip(ch).kind in (ci.CursorKind.INIT_LIST_EXPR,
+                                                                   ci.CursorKind.STRING_LITERAL)]
+            return lists[-1] if lists else None
+        return init[-1]
+
+    def global_var(self, c, name: str):
+        """A global or a static local: its first value has to be known when compiling (C says
+        so too); Light sets it when the program starts."""
+        usr = c.get_usr()
+        init = self.initializer(c)
+        if usr in self.global_names:   # declared again (extern in a header): keep the one with a value
+            d = next(g for g in self.prog.globals if g.name == self.global_names[usr])
+            if d.init is None and init is not None:
+                d.init = self.expr(init)
+            return
+        value = self.expr(init) if init is not None else None
+        taken, base, k = set(self.global_names.values()), name, 1
+        while name in taken:   # two file-level statics with one name: count, count~2
+            k += 1
+            name = '%s~%d' % (base, k)
+        self.global_names[usr] = name
+        self.prog.globals.append(ir.Decl(name, self.type(c.type, c), value, src=self.src(c)))
+
+    def constant_value(self, c):
+        """A global const / constexpr number's value, when the compiler knows it; else None."""
+        if not c.type.is_const_qualified():
+            return None
+        init = [ch for ch in c.get_children() if ch.kind.is_expression()]
+        if not init:
+            return None
+        v = self.x.value(init[-1])
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    @staticmethod
+    def qualified(c) -> str:
+        """A function's full name: snek::max_memory for one inside namespace snek."""
+        name, p = c.spelling, c.semantic_parent
+        while p is not None and p.kind == ci.CursorKind.NAMESPACE:
+            if p.spelling:
+                name = p.spelling + '::' + name
+            p = p.semantic_parent
+        return name
+
+    def overloads(self):
+        """C++ overloads (one name, several parameter lists) get the parameter types added
+        to their names, bytes_needed.int and bytes_needed.double, and each call the name of
+        the one clang chose for it."""
+        from . import passes
+        sigs = {}
+        for f in self.prog.functions:
+            sigs.setdefault(f.name, set()).add(getattr(f, 'sig', None))
+        rename = {}
+        for f in self.prog.functions:
+            if len(sigs[f.name]) > 1:
+                new = f.name + '.' + ('.'.join(ir.pd_name(p.type) for p in f.params) or 'void')
+                rename[(f.name, f.sig)] = new
+        if not rename:
+            return
+        for f in self.prog.functions:
+            for e in passes._walk_exprs(f.body):
+                if isinstance(e, ir.Call) and (e.func, getattr(e, 'sig', None)) in rename:
+                    e.func = rename[(e.func, e.sig)]
+        for f in self.prog.functions:
+            f.name = rename.get((f.name, getattr(f, 'sig', None)), f.name)
 
     def finish(self):
+        self.overloads()
         for sd, _ in self.structs.values():
             if sd.typedef is None:
                 sd.typedef = self.typedef_of.get(sd.tag)
@@ -761,6 +883,8 @@ class _Reader:
         if k == CK.RETURN_STMT:
             ch = list(c.get_children())
             return [ir.Return(self.expr(ch[0]) if ch else None, src=self.src(c))]
+        if k == CK.SWITCH_STMT:
+            return self.switch_stmt(c)
         if k.name in BAD_STATEMENTS:
             self.problem(c, BAD_STATEMENTS[k.name])
             return []
@@ -770,22 +894,175 @@ class _Reader:
         self.problem(c, "Light can't read this statement (%s)" % k.name.lower())
         return []
 
+    # -- C++ printing: std::cout << ..., std::format(...)
+
+    def cout_operands(self, c):
+        """std::cout << a << b << '\\n': the cursors [a, b, '\\n'], or None if c isn't that."""
+        CK = ci.CursorKind
+        c = self.strip(c)
+        if c.kind == CK.DECL_REF_EXPR and c.spelling == 'cout':
+            return []
+        if c.kind == CK.CALL_EXPR and c.spelling == 'operator<<':
+            ch = list(c.get_children())   # the stream so far, the operator, the value
+            if len(ch) == 3:
+                left = self.cout_operands(ch[0])
+                if left is not None:
+                    return left + [ch[2]]
+        return None
+
+    def conversion_for(self, e) -> str:
+        """The printf conversion that prints e the way cout (or std::format's {}) does."""
+        t = ir.resolve(e.type)
+        if ir.is_str(t):
+            return '%s'
+        if t in (ir.Prim('char'), ir.Prim('signed char'), ir.Prim('unsigned char')):
+            return '%c'
+        if ir.is_float(t):
+            return '%g'   # cout's default: 6 significant digits
+        return '%d'
+
+    def string_literal_in(self, c):
+        """The first string literal inside c (std::format's format, a std::string's value)."""
+        for d in c.walk_preorder():
+            if d.kind == ci.CursorKind.STRING_LITERAL:
+                e = self.expr(d)
+                return e.value if isinstance(e, ir.Lit) else None
+        return None
+
+    def cout_printf(self, ops, src) -> ir.Stmt | None:
+        CK = ci.CursorKind
+        fmt, args = [], []
+        for x in ops:
+            x = self.strip(x)
+            if x.kind == CK.DECL_REF_EXPR and x.spelling == 'endl':
+                fmt.append('\n')
+                continue
+            if x.kind == CK.CALL_EXPR and x.spelling == 'format':   # std::format("{} and {}", a, b)
+                fargs = list(x.get_arguments())
+                text = self.string_literal_in(fargs[0]) if fargs else None
+                if text is None:
+                    self.problem(x, "Light can only read std::format with its format written in the code")
+                    return None
+                values = [self.expr(a) for a in fargs[1:]]
+                if re.search(r'\{[^{}]+\}', text.replace('{{', '').replace('}}', '')):
+                    self.problem(x, "std::format with a spec ({:...}) isn't supported yet: only {}")
+                    return None
+                for piece in re.split(r'(\{\{|\}\}|\{\})', text):
+                    if piece == '{}':
+                        if not values:
+                            self.problem(x, 'std::format has more {} than values')
+                            return None
+                        v = values.pop(0)
+                        if ir.resolve(v.type) == ir.Prim('bool'):   # std::format prints true / false
+                            S = ir.Ptr(ir.Prim('char'))
+                            v = ir.Cond(v, ir.Lit('true', type=S), ir.Lit('false', type=S), type=S)
+                        fmt.append(self.conversion_for(v))
+                        args.append(v)
+                    elif piece in ('{{', '}}'):
+                        fmt.append(piece[0])
+                    else:
+                        fmt.append(piece.replace('%', '%%'))
+                continue
+            e = self.expr(x)
+            if isinstance(e, ir.Lit) and isinstance(e.value, str):
+                fmt.append(e.value.replace('%', '%%'))
+            elif isinstance(e, ir.Lit) and ir.resolve(e.type) == ir.Prim('char'):
+                fmt.append(chr(int(e.value)).replace('%', '%%'))
+            else:
+                fmt.append(self.conversion_for(e))
+                args.append(e)
+        return ir.Printf(''.join(fmt), args, src=src)
+
+    def switch_stmt(self, c) -> list[ir.Stmt]:
+        """switch -> an if / else if chain (Pd has no jump). Each case's statements run
+        until a break or a return; a section that falls through to the next gets the next
+        section's statements too, which is what falling through does. Stacked labels
+        (case 1: case 2:) join with ||; default is the last else. A switch value that isn't
+        a plain variable is stored once first, so it is worked out once, as in C."""
+        CK = ci.CursorKind
+        cond_c, body = list(c.get_children())
+        value = self.expr(cond_c)
+        out = []
+        if not isinstance(value, (ir.Var, ir.Member)):
+            out.append(ir.Decl('switch_value', value.type, value, src=self.src(c)))
+            value = ir.Var('switch_value', type=value.type)
+        # flatten into labels and statements: case 1: case 2: s; ... nests as CASE(1, CASE(2, s))
+        items = []
+
+        def walk(node):
+            if node.kind == CK.CASE_STMT:
+                ch = list(node.get_children())
+                items.append(('case', self.expr(ch[0]), node))
+                if len(ch) > 1:
+                    walk(ch[-1])
+            elif node.kind == CK.DEFAULT_STMT:
+                items.append(('default', None, node))
+                for ch in node.get_children():
+                    walk(ch)
+            elif node.kind == CK.BREAK_STMT:
+                items.append(('break', None, node))
+            else:
+                items.append(('stmt', node, node))
+        for ch in (body.get_children() if body.kind == CK.COMPOUND_STMT else [body]):
+            walk(ch)
+        # sections: [labels, statements, ends] where ends says it stops (break / return)
+        sections = []
+        for kind, x, node in items:
+            if kind in ('case', 'default'):
+                if not sections or sections[-1][1] or sections[-1][2]:
+                    sections.append([[], [], False])
+                sections[-1][0].append((kind, x, node))
+            elif not sections:
+                continue   # statements before the first label never run
+            elif sections[-1][2]:
+                continue   # after a break or return: unreachable until the next label
+            elif kind == 'break':
+                sections[-1][2] = True
+            else:
+                stmts = self.stmt(x)
+                sections[-1][1] += stmts
+                if stmts and isinstance(stmts[-1], ir.Return):
+                    sections[-1][2] = True
+        I = ir.Prim('int')
+
+        def runs(i):   # what section i runs: its own statements, then the next's if it falls through
+            labels, stmts, ends = sections[i]
+            return list(stmts) + ([] if ends or i + 1 >= len(sections) else runs(i + 1))
+        chain, default = [], None
+        for i, (labels, _, _) in enumerate(sections):
+            tests = [ir.Binary('==', value, v, type=I) for kind, v, _ in labels if kind == 'case']
+            if any(kind == 'default' for kind, _, _ in labels):
+                default = runs(i)   # a default sharing a section with cases still runs only as default
+            if tests:
+                cond = tests[0]
+                for t in tests[1:]:
+                    cond = ir.Binary('||', cond, t, type=I)
+                chain.append((cond, runs(i), self.src(labels[0][2])))
+        node = default or []
+        for cond, stmts, src in reversed(chain):
+            node = [ir.If(cond, stmts, node, src=src)]
+        return out + node
+
     def decls(self, c) -> list[ir.Stmt]:
         CK = ci.CursorKind
         out = []
         for d in c.get_children():
             if d.kind == CK.VAR_DECL:
                 if d.storage_class == ci.StorageClass.STATIC:
-                    self.problem(d, "static variables inside a function aren't supported yet")
+                    # a static local keeps its value between calls: a global only this function names
+                    self.global_var(d, '%s.%s' % (d.semantic_parent.spelling, d.spelling))
+                    continue
                 elif d.storage_class == ci.StorageClass.EXTERN:
                     self.problem(d, GLOBALS)
-                init = [ch for ch in d.get_children() if ch.kind.is_expression()]
+                init = self.initializer(d)
                 out.append(ir.Decl(d.spelling, self.type(d.type, d),
-                                   self.expr(init[-1]) if init else None, src=self.src(d)))
+                                   self.expr(init) if init is not None else None, src=self.src(d)))
             elif d.kind in (CK.STRUCT_DECL, CK.UNION_DECL, CK.ENUM_DECL, CK.TYPEDEF_DECL):
                 self.problem(d, 'define structs, enums and typedefs outside functions')
             elif d.kind == CK.FUNCTION_DECL:
                 pass  # a prototype written inside a function
+            elif d.kind in (CK.USING_DECLARATION, CK.USING_DIRECTIVE, CK.STATIC_ASSERT):
+                pass  # C++: using snek::max_memory; names resolve through clang
             else:
                 self.problem(d, "Light can't read this declaration (%s)" % d.kind.name.lower())
         return out
@@ -884,6 +1161,9 @@ class _Reader:
                 return None
             return ir.Assign(target, INC_DEC[self.x.unary_kind(e)], src=src)
         if k == CK.CALL_EXPR:
+            ops = self.cout_operands(e)
+            if ops is not None:   # C++: std::cout << a << b << '\n' -> one printf
+                return self.cout_printf(ops, src)
             return self.call_stmt(e, src)
         if k == CK.BINARY_OPERATOR and e.binary_operator == ci.BinaryOperator.Comma:
             self.problem(e, "the comma operator isn't supported: write one statement per line")
@@ -898,10 +1178,10 @@ class _Reader:
         """The left side of an assignment: a variable or a struct field."""
         before = len(self.problems)
         e = self.expr(c)
-        if isinstance(e, (ir.Var, ir.Member)):
+        if isinstance(e, (ir.Var, ir.Member, ir.Index)):
             return e
         if len(self.problems) == before:
-            self.problem(c, 'Light can only assign to a variable or a struct field')
+            self.problem(c, 'Light can only assign to a variable, a struct field or an array element')
         return None
 
     def call_stmt(self, e, src: ir.Src) -> ir.Stmt | None:
@@ -942,7 +1222,8 @@ class _Reader:
     def callee(self, e) -> str | None:
         ref = e.referenced
         if ref is not None and ref.kind == ci.CursorKind.FUNCTION_DECL:
-            return ref.spelling
+            name = self.qualified(ref)
+            return BUILTINS.get(name, name)
         return None
 
     # -- expressions
@@ -999,6 +1280,9 @@ class _Reader:
             return self.expr(next(c.get_children()))
         if k == CK.UNEXPOSED_EXPR:
             return self.conversion(c)
+        if k == CK.CXX_BOOL_LITERAL_EXPR:   # C++ true / false (keyword tokens, not literals)
+            toks = self.own_tokens(c)
+            return ir.Lit(1 if toks and toks[0].spelling == 'true' else 0, type=ir.Prim('bool'))
         if k == CK.INTEGER_LITERAL:
             v = self.x.value(c)
             if v is None:
@@ -1041,8 +1325,8 @@ class _Reader:
             return self.bad(c, ASSIGN_IN_EXPR)
         if k == CK.CALL_EXPR:
             return self.call(c)
-        if k == CK.CSTYLE_CAST_EXPR:
-            return self.cast(c)
+        if k in (CK.CSTYLE_CAST_EXPR, CK.CXX_STATIC_CAST_EXPR, CK.CXX_FUNCTIONAL_CAST_EXPR):
+            return self.cast(c)   # (T)x, static_cast<T>(x), T(x)
         if k == CK.CXX_UNARY_EXPR:
             return self.sizeof(c)
         if k == CK.INIT_LIST_EXPR:
@@ -1052,6 +1336,18 @@ class _Reader:
             if not lists:
                 return self.bad(c, "Light can't read this compound literal")
             return self.init_list(lists[0], c.type)
+        if k == CK.ARRAY_SUBSCRIPT_EXPR:   # a[i]
+            base, index = list(c.get_children())
+            b = self.expr(base)
+            if not isinstance(b, (ir.Var, ir.Call, ir.Lit)) or not (
+                    ir.is_array(getattr(b, 'type', None)) or ir.is_str(getattr(b, 'type', None))):
+                return self.bad(c, "indexing anything but an array of numbers or a string isn't supported yet")
+            if ir.is_array(b.type) and not isinstance(b, ir.Var):
+                return self.bad(c, "indexing an array that isn't a variable isn't supported yet")
+            return ir.Index(b, self.expr(index), type=self.type(c.type, c))
+        if k == CK.CONDITIONAL_OPERATOR:
+            cond, a, b = list(c.get_children())
+            return ir.Cond(self.expr(cond), self.expr(a), self.expr(b), type=self.type(c.type, c))
         if k.name in BAD_EXPRESSIONS:
             return self.bad(c, BAD_EXPRESSIONS[k.name])
         return self.bad(c, "Light can't read this expression (%s)" % k.name.lower())
@@ -1079,14 +1375,20 @@ class _Reader:
             return self.bad(c, "Light can't tell what '%s' is" % c.spelling)
         if ref.kind == CK.FUNCTION_DECL:
             return self.bad(c, FUNCTION_POINTERS)
-        if ref.kind == CK.ENUM_CONSTANT_DECL:
-            return self.bad(c, ENUMS)
+        if ref.kind == CK.ENUM_CONSTANT_DECL:   # RED -> its value, as a literal of the enum's type
+            return ir.Lit(ref.enum_value, type=self.type(ref.type, c))
+        if ref.kind == CK.VAR_DECL and ref.get_usr() in self.constants:   # a global constant: its value
+            return ir.Lit(self.constants[ref.get_usr()], type=self.type(ref.type, c))
+        if ref.kind == CK.VAR_DECL and ref.get_usr() in self.global_names:   # a global (or a static local)
+            return ir.Var(self.global_names[ref.get_usr()], type=self.type(ref.type, c))
         if ref.kind == CK.VAR_DECL:
             parent = ref.semantic_parent
             if parent is None or parent.kind != CK.FUNCTION_DECL or ref.storage_class == ci.StorageClass.EXTERN:
                 return self.bad(c, GLOBALS)
         elif ref.kind != CK.PARM_DECL:
             return self.bad(c, "Light can't read '%s' here" % c.spelling)
+        if ref.kind == CK.PARM_DECL and c.spelling in getattr(self, 'param_types', {}):
+            return ir.Var(c.spelling, type=self.param_types[c.spelling])
         return ir.Var(c.spelling, type=self.type(c.type))
 
     def member(self, c) -> ir.Expr:
@@ -1104,9 +1406,20 @@ class _Reader:
             return ir.Unary(UNARY_OPS[op], self.expr(arg), type=self.type(c.type))
         if op in INC_DEC:
             return self.bad(c, INC_IN_EXPR)
-        if op == 5:
-            return self.bad(c, ADDRESS)
-        if op == 6:
+        if op == 5:   # &x: the name of x's one-cell table
+            e = self.expr(self.strip(arg))
+            if isinstance(e, ir.Var) and ir.resolve(e.type) in (ir.Prim('char'), ir.Prim('signed char'),
+                                                                 ir.Prim('unsigned char')):
+                return self.bad(c, "a pointer to a char isn't supported yet (a char * is a string here)")
+            if isinstance(e, ir.Var) and (ir.is_int(e.type) or ir.is_float(e.type)):
+                return ir.AddrOf(e, type=ir.Array(e.type, None))
+            if isinstance(e, ir.Var) and ir.is_array(e.type):   # &a: the array itself
+                return e
+            return self.bad(c, ADDRESS + ' (only of a number variable or an array, so far)')
+        if op == 6:   # *p: p[0]
+            e = self.expr(self.strip(arg))
+            if isinstance(e, ir.Var) and ir.is_array(e.type):
+                return ir.Index(e, ir.Lit(0, type=ir.Prim('int')), type=self.type(c.type, c))
             return self.bad(c, DEREF)
         if op == 13:  # __extension__
             return self.expr(arg)
@@ -1125,17 +1438,51 @@ class _Reader:
         if self.is_pointer(left.type) or self.is_pointer(right.type):
             if op in ('+', '-'):
                 return self.bad(c, "arithmetic on pointers isn't supported")
+            a, b = self.address_of_variable(left), self.address_of_variable(right)
+            if op in ('==', '!=') and a is not None and b is not None:
+                # &a == &b: one variable has one address, and two variables never share one
+                return ir.Lit(int((a == b) == (op == '==')), type=ir.Prim('int'))
             if op in ('<', '>', '<=', '>=', '==', '!='):
                 return self.bad(c, "comparing pointers isn't supported yet (for strings, use strcmp)")
         return ir.Binary(op, self.expr(left), self.expr(right), type=self.type(c.type))
 
+    def address_of_variable(self, c):
+        """&x for a variable x (not a reference): x's declaration's USR; else None."""
+        CK = ci.CursorKind
+        c = self.strip(c)
+        if c.kind != CK.UNARY_OPERATOR or self.x.unary_kind(c) != 5:   # 5: CXUnaryOperator_AddrOf
+            return None
+        kids = list(c.get_children())
+        ref = self.strip(kids[0]) if kids else None
+        if ref is None or ref.kind != CK.DECL_REF_EXPR or ref.referenced is None:
+            return None
+        d = ref.referenced
+        if d.kind not in (CK.VAR_DECL, CK.PARM_DECL) or d.type.kind in (ci.TypeKind.LVALUEREFERENCE,
+                                                                        ci.TypeKind.RVALUEREFERENCE):
+            return None
+        return d.get_usr() or (d.location.file.name if d.location.file else '', d.location.offset)
+
     def call(self, c) -> ir.Expr:
+        if 'basic_string<char' in c.type.get_canonical().spelling and c.referenced is not None \
+                and c.referenced.kind == ci.CursorKind.CONSTRUCTOR:
+            # C++: a std::string made from a literal is that literal; from another string, that string
+            args = [ch for ch in c.get_children() if ch.kind.is_expression()]
+            if args:   # (any further ones are default arguments, like the allocator)
+                a = self.strip(args[0])
+                if a.kind == ci.CursorKind.STRING_LITERAL:
+                    return self.expr(a)
+                e = self.expr(a)
+                if ir.is_str(getattr(e, 'type', None)):
+                    return e
+            return self.bad(c, "a std::string made from this isn't supported yet")
         name = self.callee(c)
         if name is None:
             return self.bad(c, "calling through a function pointer isn't supported")
         if self.is_pointer(c.type) and not self.is_char_pointer(c.type):
             return self.bad(c, "%s() hands back a pointer: %s" % (name, POINTERS))
-        return ir.Call(name, [self.expr(a) for a in c.get_arguments()], type=self.type(c.type))
+        call = ir.Call(name, [self.expr(a) for a in c.get_arguments()], type=self.type(c.type))
+        call.sig = c.referenced.type.get_canonical().spelling
+        return call
 
     def cast(self, c) -> ir.Expr:
         arg = self.last_expr(c)
@@ -1185,7 +1532,8 @@ class _Reader:
         text = ' '.join(base)
         t = None
         for k in kids:  # a struct or typedef name: libclang points at what it names
-            if k.kind == ci.CursorKind.TYPE_REF and k.spelling == text:
+            # (C++ spells a struct's TYPE_REF 'struct LogEntry' even where the code says LogEntry)
+            if k.kind == ci.CursorKind.TYPE_REF and text in (k.spelling, k.spelling.split(' ', 1)[-1]):
                 t = self.type(k.type, c if not stars else None)
                 break
         if t is None:
@@ -1203,9 +1551,13 @@ class _Reader:
         items named by field, in field order; fields left out are zero."""
         CK, TK = ci.CursorKind, ci.TypeKind
         canon = t.get_canonical()
+        if canon.kind in self.array_kinds:   # {1, 2, 3} for an array of numbers
+            kids = list(c.get_children())
+            if any(k.kind != CK.UNEXPOSED_EXPR and not k.kind.is_expression() for k in kids):
+                return self.bad(c, "this array initializer isn't supported yet")
+            return ir.ArrayInit([self.expr(k) for k in kids], type=self.type(t, c))
         if canon.kind != TK.RECORD:
-            return self.bad(c, ARRAYS if canon.kind in self.array_kinds else
-                            "braces around a single value aren't supported")
+            return self.bad(c, "braces around a single value aren't supported")
         if canon.get_declaration().kind != CK.STRUCT_DECL:
             return self.bad(c, UNIONS)
         fields = list(canon.get_fields())

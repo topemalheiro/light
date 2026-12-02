@@ -1,0 +1,9 @@
+#N canvas 0 50 506 191 12;
+#X text 20 14 c.svar char* name: declares a string variable (C: char *s = "hi");
+#X obj 20 60 inlet;
+#X text 70 60 a symbol: its first value. a bang: none;
+#X obj 20 100 route bang;
+#X obj 72 140 s \$2;
+#X text 123 140 to every [c.sget \$2]: Pd keeps symbols by name only in [s]/[r];
+#X connect 1 0 3 0;
+#X connect 3 1 4 0;

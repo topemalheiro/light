@@ -60,6 +60,8 @@ def _settings(args, start):
         extra.append('vocabulary=vanilla')
     if getattr(args, 'else_', False):
         extra.append('vocabulary=else')
+    if getattr(args, 'main', False):
+        extra.append('driver=main')
     values, _ = load(start, extra + (getattr(args, 'set', []) or []))
     return values
 
@@ -206,6 +208,9 @@ def main(argv=None) -> int:
         mk.add_argument('--open', action='store_true', help='open the patch in plugdata')
         mk.add_argument('--no-check', action='store_true', help="don't run the patch and the C to compare them")
         mk.add_argument('--flat', action='store_true', help=FLAT_HELP)
+        mk.add_argument('--main', action='store_true',
+                        help="files with only functions run from the folder's main.c (its tests or main()), "
+                             'as the C does, instead of example values (driver=main)')
         _style_flags(mk)
         mk.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
         mk.set_defaults(func=cmd_make)

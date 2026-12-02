@@ -1,0 +1,12 @@
+#N canvas 0 50 444 231 12;
+#X text 20 14 c.sget name: reads a string variable (C: s);
+#X obj 20 60 inlet;
+#X text 70 60 bang;
+#X obj 120 100 r \$1;
+#X text 166 100 each new value \, from [c.sset \$1] or [c.svar];
+#X obj 20 140 symbol;
+#X obj 20 180 outlet;
+#X text 78 180 the string \, as a symbol;
+#X connect 1 0 5 0;
+#X connect 3 0 5 1;
+#X connect 5 0 6 0;

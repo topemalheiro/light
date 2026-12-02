@@ -26,6 +26,14 @@ class Ptr:
 
 
 @dataclass(frozen=True)
+class Array:
+    """int a[5]: a table of n numbers in Pd. n None: a parameter (int a[] or int *a), which
+    names the caller's array."""
+    of: 'CType'
+    n: int | None
+
+
+@dataclass(frozen=True)
 class StructT:
     tag: str  # struct Coordinate -> StructT('Coordinate'); an anonymous struct gets its typedef name
 
@@ -64,12 +72,26 @@ def is_struct(t: CType | None) -> bool:
     return t is not None and isinstance(resolve(t), StructT)
 
 
+def is_array(t: CType | None) -> bool:
+    return t is not None and isinstance(resolve(t), Array)
+
+
+def is_str(t: CType | None) -> bool:
+    """char * (a C string): a symbol in Pd."""
+    if t is None:
+        return False
+    r = resolve(t)
+    return isinstance(r, Ptr) and resolve(r.to) == Prim('char')
+
+
 def c_name(t: CType) -> str:
     """The type as C writes it: 'int', 'char *', 'struct Coordinate', 'coordinate_t'."""
     if isinstance(t, Prim):
         return t.name
     if isinstance(t, Ptr):
         return c_name(t.to) + ' *'
+    if isinstance(t, Array):
+        return c_name(t.of) + ('[%d]' % t.n if t.n is not None else '[]')
     if isinstance(t, StructT):
         return 'struct ' + t.tag
     return t.name
@@ -81,6 +103,8 @@ def pd_name(t: CType) -> str:
         return t.name.replace(' ', '_')
     if isinstance(t, Ptr):
         return pd_name(t.to) + '*'
+    if isinstance(t, Array):
+        return pd_name(t.of) + ('[%d]' % t.n if t.n is not None else '[]')
     if isinstance(t, StructT):
         return 'struct.' + t.tag
     return t.name
@@ -165,6 +189,41 @@ class Binary(Expr):
 class Call(Expr):
     func: str
     args: list[Expr]
+
+
+@dataclass
+class Index(Expr):
+    """a[i]"""
+    base: Expr
+    index: Expr
+
+
+@dataclass
+class AddrOf(Expr):
+    """&x of a number variable: the name of the one-cell table x lives in (type Array(T, None))."""
+    arg: Expr
+
+
+@dataclass
+class ArrayInit(Expr):
+    """{1, 2, 3} for an array: the values in order; the elements after them are 0."""
+    values: list[Expr]
+
+
+@dataclass
+class Format(Expr):
+    """The text printf(fmt, args...) would print, as one string (Light's own: it keeps a
+    line that printfs without a final \\n are still writing)."""
+    fmt: str
+    args: list[Expr]
+
+
+@dataclass
+class Cond(Expr):
+    """c ? a : b (only the chosen side is worked out, as in C)."""
+    cond: Expr
+    a: Expr
+    b: Expr
 
 
 @dataclass
@@ -294,6 +353,7 @@ class Program:
     typedefs: dict[str, CType] = field(default_factory=dict)
     tests: list[str] = field(default_factory=list)          # test function names, in run order
     files: list[str] = field(default_factory=list)
+    globals: list['Decl'] = field(default_factory=list)     # globals and statics, set when the program starts
 
     def function(self, name: str) -> Function | None:
         return next((f for f in self.functions if f.name == name), None)

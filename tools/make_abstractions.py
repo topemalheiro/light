@@ -31,11 +31,14 @@ OUT_DIR = os.path.join(REPO, 'abstractions')
 
 # Objects a c.* box may contain: the ones on both of plugdata's Compiled-mode lists (Heavy).
 # Message boxes and comments are allowed too. Not allowed: array, value, makefilename, list,
-# text, ELSE/cyclone objects, data structures, and send/receive inside the c.* boxes.
+# text, ELSE/cyclone objects and data structures. send/receive appear only in the string
+# boxes (c.svar, c.sget, c.sset): Pd has no named storage for symbols but [s]/[r] into a
+# [symbol], and they keep the patch itself free of [s]/[r].
 ALLOWED = frozenset('''
     t trigger f float i int + - * / % div mod max min abs expr until sel select moses spigot
     route pack unpack print table tabread tabwrite inlet outlet loadbang change swap bang b
     symbol == != < > <= >= && || & | << >> clip wrap sqrt pow log exp delay del metro
+    s send r receive
 '''.split())
 
 # The boxes' inlets and outlets, numbered left to right (Pd numbers an abstraction's
@@ -54,6 +57,9 @@ IOLETS = {
     'c.return': (['value'], ['value']),
     'c.sizeof': (['bang'], ['size']),
     'c.typedef': ([], []),
+    'c.svar': (['string (a bang: no initializer)'], []),
+    'c.sget': (['bang'], ['string']),
+    'c.sset': (['string'], []),
 }
 
 DEFAULT_LOOP_LIMIT = 100000  # settings.DEFAULTS['loop_limit']
@@ -295,6 +301,38 @@ def c_set():
     i = p.obj(20, 60, 'inlet')
     p.text(p.right_of(i), 60, 'the new value')
     p.under(i, 0, 'obj', 'tabwrite $1')
+    return p.canvas()
+
+
+def c_svar():
+    p = Patch('c.svar char* name: declares a string variable (C: char *s = "hi")')
+    i = p.obj(20, 60, 'inlet')
+    p.text(p.right_of(i), 60, 'a symbol: its first value. a bang: none')
+    r = p.under(i, 0, 'obj', 'route bang')
+    snd = p.under(r, 1, 'obj', 's $2')
+    p.text(p.right_of(snd), 140, 'to every [c.sget $2]: Pd keeps symbols by name only in [s]/[r]')
+    return p.canvas()
+
+
+def c_sget():
+    p = Patch('c.sget name: reads a string variable (C: s)')
+    i = p.obj(20, 60, 'inlet')
+    p.text(p.right_of(i), 60, 'bang')
+    rcv = p.obj(120, 100, 'r $1')
+    p.text(p.right_of(rcv), 100, 'each new value, from [c.sset $1] or [c.svar]')
+    sym = p.obj(20, 140, 'symbol')
+    p.wire(i, 0, sym, 0)
+    p.wire(rcv, 0, sym, 1)
+    o = p.under(sym, 0, 'obj', 'outlet')
+    p.text(p.right_of(o), 180, 'the string, as a symbol')
+    return p.canvas()
+
+
+def c_sset():
+    p = Patch('c.sset name: writes a string variable (C: s = "hi")')
+    i = p.obj(20, 60, 'inlet')
+    p.text(p.right_of(i), 60, 'the new string (a symbol)')
+    p.under(i, 0, 'obj', 's $1')
     return p.canvas()
 
 
@@ -643,6 +681,9 @@ HELP = {
     'c.return': (["a function's return value", 'passed on to the [outlet]; T is the return type'], h_return),
     'c.sizeof': (["C's sizeof: the size of a type in bytes", 'N is worked out when Light translates the C'], h_sizeof),
     'c.typedef': (["marks a typedef: typedef struct ... name", 'used inside the struct.T.pd files Light writes'], None),
+    'c.svar': (['declares a C string variable: char *s = "hi"', 'a symbol in sets the first value; a bang declares it with none'], None),
+    'c.sget': (['reads a C string variable: s', 'bang in, the string out as a symbol'], None),
+    'c.sset': (['writes a C string variable: s = "hi"', 'a symbol in becomes the new value'], None),
 }
 
 
@@ -650,7 +691,7 @@ BUILDERS = {
     'c.var': c_var, 'c.get': c_get, 'c.set': c_set, 'c.if': c_if, 'c.assert': c_assert,
     'c.while': c_while, 'c.dowhile': c_dowhile, 'c.for': c_for,
     'c.printf': c_printf, 'c.exit': c_exit, 'c.return': c_return, 'c.sizeof': c_sizeof,
-    'c.typedef': c_typedef,
+    'c.typedef': c_typedef, 'c.svar': c_svar, 'c.sget': c_sget, 'c.sset': c_sset,
 }
 
 

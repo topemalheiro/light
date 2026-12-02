@@ -1,0 +1,6 @@
+#N canvas 0 50 325 151 12;
+#X text 20 14 c.sset name: writes a string variable (C: s = "hi");
+#X obj 20 60 inlet;
+#X text 70 60 the new string (a symbol);
+#X obj 20 100 s \$1;
+#X connect 1 0 3 0;

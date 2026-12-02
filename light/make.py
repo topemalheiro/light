@@ -45,7 +45,7 @@ def expand(paths) -> tuple[list[Path], bool]:
         p = Path(p).expanduser()
         if p.is_dir():
             folder = True
-            found = sorted(q for q in p.iterdir() if q.suffix == '.c' and q.is_file())
+            found = sorted(q for q in p.iterdir() if q.suffix in SOURCES and q.is_file())
             if not found:
                 raise ir.Unsupported([(str(p), 0, 'no .c files in this folder')])
             files += found
@@ -53,6 +53,8 @@ def expand(paths) -> tuple[list[Path], bool]:
             files.append(p)
         elif p.with_name(p.name + '.c').is_file():
             files.append(p.with_name(p.name + '.c'))
+        elif p.with_name(p.name + '.cpp').is_file():
+            files.append(p.with_name(p.name + '.cpp'))
         else:
             raise ir.Unsupported([(str(p), 0, 'no such file or folder')])
     seen, out = set(), []
@@ -79,27 +81,91 @@ def include_dirs(files: list[Path]) -> list[str]:
     return dirs
 
 
+SOURCES = ('.c',) + cfront.CXX_SUFFIXES
+
+
+def is_cxx(files) -> bool:
+    """C++ lessons build 64-bit with g++ -std=c++20 (lesson.sh); C ones 32-bit."""
+    return any(Path(f).suffix in cfront.CXX_SUFFIXES for f in files)
+
+
 def program(files: list[Path]) -> ir.Program:
-    return passes.prepare(cfront.parse_files(files, include_dirs(files)))
+    return passes.prepare(cfront.parse_files(files, include_dirs(files), m32=not is_cxx(files)))
+
+
+def _reaches(prog: ir.Program, start: str, targets: set) -> bool:
+    """Does function start call (directly or through others) one of targets?"""
+    seen, todo = set(), [start]
+    while todo:
+        fn = prog.function(todo.pop())
+        if fn is None or fn.name in seen:
+            continue
+        seen.add(fn.name)
+        for e in passes._walk_exprs(fn.body):
+            if isinstance(e, ir.Call):
+                if e.func in targets:
+                    return True
+                todo.append(e.func)
+    return False
+
+
+@dataclass
+class Selection:
+    files: list[Path]            # every .c file the program is made of
+    folder: bool                 # a folder was given
+    prog: ir.Program
+    chosen: list[Path]           # the files named on the command line
+    keep: list[str] | None = None   # driver = main: only these tests (None: all of them)
+
+
+def select(paths, settings: dict) -> Selection:
+    """The program to translate. With driver = main (light --main), files that only define
+    functions run from their folder's own main, its munit tests or main(), the way the C
+    runs them, instead of from example values; the tests that never reach the chosen files'
+    functions are left out, so coord_new.c --main shows only the tests of coord_new.c."""
+    files, folder = expand(paths)
+    prog = program(files)
+    if settings['driver'] != 'main' or c2pd.kind_of(prog) != 'library':
+        return Selection(files, folder, prog, files)
+    chosen = set(files)
+    extra = sorted(q.resolve() for q in files[0].parent.iterdir()
+                   if q.suffix in SOURCES and q.is_file() and q.resolve() not in chosen)
+    whole = program(files + extra)
+    if c2pd.kind_of(whole) == 'library':
+        raise ir.Unsupported([(str(files[0]), 0, '--main: no .c file in this folder has a main() or munit tests')])
+    sel = Selection(files + extra, folder, whole, files)
+    if whole.tests:
+        mine = {f.name for f in whole.functions if f.src and Path(f.src.file).resolve() in chosen}
+        keep = [t for t in whole.tests if _reaches(whole, t, mine)]
+        if keep and len(keep) < len(whole.tests):
+            whole.tests = keep
+            whole.functions = [f for f in whole.functions if f.test is None or f.name in keep]
+            passes.count_calls(whole)
+            sel.keep = keep
+    return sel
 
 
 def build(paths, settings: dict, out_dir=None, name: str | None = None, force: bool = False) -> Made:
-    files, folder = expand(paths)
-    prog = program(files)
+    sel = select(paths, settings)
+    files, folder, prog = sel.files, sel.folder, sel.prog
     kind = c2pd.kind_of(prog)
     if name is None:
-        name = 'main' if (folder or kind == 'tests') else files[0].stem
+        driven = sel.chosen != sel.files   # --main brought in the folder's main.c
+        name = 'main' if (folder or (kind == 'tests' and not driven)) else files[0].stem
     name = name[:-3] if name.endswith('.pd') else name
     out = Path(out_dir) if out_dir else default_out(files[0], settings)
-    written = c2pd.write_output(out, c2pd.generate(prog, settings), force=force, main_name=name + '.pd')
+    files = c2pd.generate(prog, settings)
+    if name != 'main' and name + '.pd' in files:   # total.c with a function total(): keep both
+        name += '-main'
+    written = c2pd.write_output(out, files, force=force, main_name=name + '.pd')
     return Made(out, name, kind, written)
 
 
 def check(paths, settings: dict, made: Made) -> Made:
     """Run the patch (headless Pd) and the C (native), and compare."""
     from . import cbuild, normalise
-    files, _ = expand(paths)
-    prog = program(files)
+    sel = select(paths, settings)
+    files, prog = sel.files, sel.prog
     if made.kind == 'library':
         made.notes.append('only functions here (no main or tests), so there is nothing to run by itself')
         return made
@@ -131,8 +197,9 @@ def check(paths, settings: dict, made: Made) -> Made:
             made.notes.append("the patch stopped before the end (no 'light-done')")
         try:
             sources = list(files) + ([Path(cfront.SHIM_DIR) / 'light_munit.c'] if made.kind == 'tests' else [])
-            exe = cbuild.build(sources, include_dirs(files), tmp / 'native')
-            crun = cbuild.run(exe, cwd=files[0].parent)
+            exe = cbuild.build(sources, include_dirs(files), tmp / 'native', m32=not is_cxx(files))
+            crun = cbuild.run(exe, cwd=files[0].parent,
+                              env={'LIGHT_TESTS': ','.join(sel.keep)} if sel.keep else None)
         except Exception as e:  # the C may not build yet: that's work in progress, not Light's
             first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
             made.notes.append("the C didn't build or run, so there's nothing to compare with: " + first)
