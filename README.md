@@ -4,6 +4,8 @@ Light translates C code into Pd patches, and those patches back into C. It is th
 
 The patches are made of `c.*` boxes named after C (`[c.for]`, `[c.if]`, `[c.get x]`), so a patch reads like the program it came from. Open one in plugdata and you can watch it run with Detective Mode, which animates every message along its cord in the order it happens.
 
+Detective Mode is a plugdata feature written by Light's author. It's being finished upstream for a coming plugdata release (plugdata-team/plugdata, branch `detective-mode`); until then it's in [the author's plugdata fork](https://github.com/topemalheiro/plugdata).
+
 ## Goal
 
 Make programs and Pd easy to understand by watching them run. C goes to Pd and Pd back to C; next, other languages (JavaScript/TypeScript, Python) to Pd and back. Seeing each message travel along its cord, one at a time, shows what a program does faster than reading it, in any of those languages, and it teaches Pd along the way.
