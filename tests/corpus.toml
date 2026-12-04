@@ -13,7 +13,7 @@
 #          starter and its topic (never from a solution); the names are the [features] keys
 #   note   (optional) something to know when translating or comparing it
 
-course = "<course folder>"
+# The course folder itself is not stored here: set LIGHT_COURSE to it on your machine.
 chapters = ["1 C Basics", "2 Structs"]
 
 [features]

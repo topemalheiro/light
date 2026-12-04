@@ -24,7 +24,7 @@ def _load_generator():
 
 
 GEN = _load_generator()
-HEADERS = GEN.DEFAULT_F.is_file() and GEN.DEFAULT_P.is_file()
+HEADERS = GEN.DEFAULT_F.is_file() and GEN.DEFAULT_P is not None and GEN.DEFAULT_P.is_file()
 
 # the brief's lists of what the c.* boxes may and may not use
 LIGHT_USES = '''t trigger f float i int + - * / % div mod max min abs expr until sel select moses
@@ -58,7 +58,7 @@ class Snapshot(unittest.TestCase):
     def test_file_is_exactly_what_the_generator_writes(self):
         f, _ = GEN.header_names(GEN.DEFAULT_F)
         p, _ = GEN.header_names(GEN.DEFAULT_P)
-        text = GEN.render(f, p, GEN.DEFAULT_F.resolve(), GEN.DEFAULT_P.resolve())
+        text = GEN.render(f, p)
         with open(heavy_compat.__file__, encoding='utf-8') as fh:
             self.assertEqual(fh.read(), text, 'run python3 tools/gen_heavy_compat.py')
 
@@ -108,7 +108,7 @@ public:
             GEN.parse_header('static inline StringArray const x = { "a", SOME_MACRO };')
 
     def test_render_is_sorted_one_per_line(self):
-        text = GEN.render({'b', 'a', 'list'}, {'a', 'b', 'array'}, 'F.h', 'P.h')
+        text = GEN.render({'b', 'a', 'list'}, {'a', 'b', 'array'})
         self.assertIn("ALLOWED = frozenset({\n    'a',\n    'b',\n})\n", text)
         space = {}
         exec(text, space)

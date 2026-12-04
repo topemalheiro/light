@@ -120,7 +120,7 @@ Unsupported code stops Light with a list of every problem, each with its file an
 |---|---|
 | `light/` | The package: `cfront.py` (C → IR, using libclang), `ir.py`, `passes.py`, `c2pd.py` (IR → patches and layout), `lesson.py`, `pdfile.py` (.pd read/write), `pdgeom.py` (plugdata box geometry, copied from Spite's m4l2pd.py), `runpd.py`, `cbuild.py`, `normalise.py`, `compat.py` and `heavy_compat.py` (the Compiled-mode check), and `shim/` (the stand-in `munit.h`). |
 | `abstractions/` | The `c.*` boxes and their help files. |
-| `tests/unit/` | The tests: `python3 -m unittest discover -s tests/unit`. Pd tests skip when vanilla Pd (`pd`) isn't installed. |
+| `tests/unit/` | The tests: `python3 -m unittest discover -s tests/unit`. Pd tests skip when vanilla Pd (`pd`) isn't installed. The tests on the C course's lessons need `LIGHT_COURSE` set to the course folder, the m4l2pd comparison `LIGHT_M4L2PD`, and the check against both plugdata builds `PGD4S` (the PgD4S folder); each skips without it. |
 | `tests/corpus.toml` | The boot.dev lessons Light is tested against. Light only reads them and never stores their answers. |
 
 **Requirements:** Python 3.11 or newer and libclang's Python bindings (Arch: the `clang` package). The headless runs need vanilla Pd (`pd`). Only the standard library is used apart from those.

@@ -11,6 +11,8 @@ from light import cbuild, normalise, runpd  # noqa: E402
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..'))
 CORPUS = os.path.join(REPO, 'tests', 'corpus.toml')
+# the course folder, on the machine that has it (the corpus doesn't store where it is)
+COURSE = os.environ.get('LIGHT_COURSE', '')
 HAVE_GCC = shutil.which('gcc') is not None
 
 
@@ -354,7 +356,6 @@ class Corpus(unittest.TestCase):
 
     def test_parses_and_is_well_formed(self):
         data = load_corpus()
-        self.assertIsInstance(data['course'], str)
         features = data['features']
         lessons = data['lesson']
         self.assertGreater(len(lessons), 20)
@@ -380,17 +381,17 @@ class Corpus(unittest.TestCase):
 
     def test_every_listed_folder_exists(self):
         data = load_corpus()
-        course = data['course']
-        if not os.path.isdir(course):
-            self.skipTest('the course folder is not on this machine: %s' % course)
+        course = COURSE
+        if not course or not os.path.isdir(course):
+            self.skipTest('set LIGHT_COURSE to the course folder to run this')
         for e in data['lesson']:
             self.assertTrue(os.path.isdir(os.path.join(course, e['dir'])), e['dir'])
 
     def test_lists_every_lesson_folder(self):
         data = load_corpus()
-        course = data['course']
-        if not os.path.isdir(course):
-            self.skipTest('the course folder is not on this machine: %s' % course)
+        course = COURSE
+        if not course or not os.path.isdir(course):
+            self.skipTest('set LIGHT_COURSE to the course folder to run this')
         on_disk = {'%s/%s' % (ch, d) for ch in data['chapters']
                    for d in os.listdir(os.path.join(course, ch))
                    if os.path.isdir(os.path.join(course, ch, d))}
@@ -398,9 +399,9 @@ class Corpus(unittest.TestCase):
 
     def test_modes_match_the_folders(self):
         data = load_corpus()
-        course = data['course']
-        if not os.path.isdir(course):
-            self.skipTest('the course folder is not on this machine: %s' % course)
+        course = COURSE
+        if not course or not os.path.isdir(course):
+            self.skipTest('set LIGHT_COURSE to the course folder to run this')
         for e in data['lesson']:
             folder = os.path.join(course, e['dir'])
             texts = []

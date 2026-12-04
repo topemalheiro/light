@@ -6,7 +6,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from light import pdgeom  # noqa: E402
 
-M4L2PD = '<m4l2pd.py>'
+# Spite's tools/m4l/m4l2pd.py, on the machine that has it; the comparison skips without it
+M4L2PD = os.environ.get('LIGHT_M4L2PD', '')
 COPIED = ['INTER', 'TEXT_H', 'MARGIN', 'JUCE_B64', 'inter_width', 'wrap_like_pd', 'text_bounds',
           'iolet_centre', 'simplify', 'juce_base64', 'juce_unbase64']
 

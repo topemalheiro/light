@@ -7,7 +7,8 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from light import cfront, ir  # noqa: E402
 
-LESSONS = '<course folder>'
+# the course folder, on the machine that has it; the lesson tests skip without it
+LESSONS = os.environ.get('LIGHT_COURSE', '')
 INT, DOUBLE, CHAR, SIZE_T = ir.Prim('int'), ir.Prim('double'), ir.Prim('char'), ir.Prim('size_t')
 COORD = ir.StructT('Coordinate')
 COORD_H = '''\
